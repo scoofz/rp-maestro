@@ -6,9 +6,14 @@ RP Maestro solves the two core failure modes of long-horizon AI roleplay: **cont
 
 ---
 
-## Architecture: The 3-Node Hybrid Loop
+## Architecture: The Dual-LLM Hybrid Loop
 
 Instead of asking a small local model to brute-force 128k raw chat logs synchronously before every turn, RP Maestro splits responsibilities across three specialized layers:
+
+![RP Maestro Dual-LLM Architecture](docs/rp-maestro-architecture.png)
+
+<details>
+<summary>Technical data-flow diagram (ASCII)</summary>
 
 ```text
 ┌────────────────────────────────────┐      ┌──────────────────────────────────────────┐
@@ -28,6 +33,8 @@ Instead of asking a small local model to brute-force 128k raw chat logs synchron
 │    Showrunner Clocks & Fronts      │
 └────────────────────────────────────┘
 ```
+
+</details>
 
 *(Works equally well in **100% Local mode** or **Hybrid Cloud + Local** mode — no external proxy daemon required.)*
 
