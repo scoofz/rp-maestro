@@ -677,12 +677,12 @@ Here is a quick note {"debug":true} followed by the payload:
             assert.equal(out, '{"scene":{"location":"Dock"}}');
             assert.equal(sentBodies.length, 4);
 
-            // Tier 0: json_object + BOTH enable_thinking:false & reasoning_effort:'off' + reasoning_budget:0 + stream:true + max_tokens 1200
+            // Tier 0: json_object + BOTH enable_thinking:false & reasoning_effort:'off' + reasoning_budget:0 + stream:true + max_tokens 2048
             assert.equal(sentBodies[0].response_format?.type, 'json_object');
             assert.deepEqual(sentBodies[0].chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'off' });
             assert.equal(sentBodies[0].reasoning_budget, 0);
             assert.equal(sentBodies[0].stream, true);
-            assert.equal(sentBodies[0].max_tokens, 1200);
+            assert.equal(sentBodies[0].max_tokens, 2048);
 
             // Tier 1: json_object + both kwargs, no reasoning_budget
             assert.equal(sentBodies[1].response_format?.type, 'json_object');
@@ -785,15 +785,60 @@ Here is a quick note {"debug":true} followed by the payload:
                 },
             );
             assert.ok(chunksPulled <= 6, `Expected fast-abort around 1800 reasoning chars, pulled ${chunksPulled} chunks`);
-            assert.equal(srBody.max_tokens, 1600);
+            assert.equal(srBody.max_tokens, 3072);
             assert.equal(srBody.stream, true);
             assert.equal(srBody.reasoning_budget, 0);
             assert.deepEqual(srBody.chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'off' });
+
+            // Test 4: Network fetch error wraps target endpoint URL clearly
+            clearScribeEndpointTierCache();
+            globalThis.fetch = async () => {
+                throw new Error('ECONNREFUSED');
+            };
+            await assert.rejects(
+                () =>
+                    callDirectLinuxScribe('http://127.0.0.1:8081/v1', 'qwen4-35b-a3b', [
+                        { role: 'user', content: 'extract' },
+                    ]),
+                (err) => {
+                    assert.ok(err.message.includes('http://127.0.0.1:8081/v1/chat/completions'), `Missing endpoint in: ${err.message}`);
+                    assert.ok(err.message.includes('ECONNREFUSED'));
+                    return true;
+                },
+            );
         } finally {
             clearScribeEndpointTierCache();
             clearShowrunnerEndpointTierCache();
             globalThis.fetch = origFetch;
         }
+    });
+
+    it('parseShowrunnerJson & parseScribeJson auto-repair truncated JSON outputs across mid-string, trailing-colon, and mid-primitive cutoffs', () => {
+        // 1. Showrunner truncated mid-string inside npc_updates (exact live failure pattern)
+        const truncatedShowrunner = `{"scene_summary":"The medical bay scene closes with Tom and Nova sharing burgers after the diagnostic scan.","clocks":[{"id":"clinic_audit","title":"Clinic Audit","progress":2,"max":4,"stakes":"loss of access"}],"pressures":[{"id":"curfew","title":"Station Curfew","precondition":"they stay past 23:00","effect":"security patrols sweep the wing","ttl_turns":6}],"npc_updates":[{"name":"Nova","agenda":"Keep her neural calibration stable","surface_mask":"dry humor","hidden_motive":"hiding the phantom echo","epistemic_blindspot":"unaware Tom saw the diagnostic log"},{"name":"Dr. Reyes","agenda":"File the anomaly report before shif`;
+
+        const recoveredSr = parseShowrunnerJson(truncatedShowrunner);
+        assert.ok(recoveredSr, 'Expected truncated Showrunner JSON to be auto-repaired');
+        assert.ok(recoveredSr.scene_summary?.includes('medical bay scene closes'));
+        assert.equal(recoveredSr.clocks.length, 1);
+        assert.equal(recoveredSr.clocks[0].title, 'Clinic Audit');
+        assert.equal(recoveredSr.pressures.length, 1);
+        assert.ok(recoveredSr.npc_updates.length >= 1);
+        assert.equal(recoveredSr.npc_updates[0].name, 'Nova');
+
+        // 2. Showrunner truncated right after a colon
+        const truncatedColon = `{"scene_summary":"Brief summary.","clocks":[{"id":"c1","title":"Watch","progress":1,"max":4,"stakes":`;
+        const recoveredColon = parseShowrunnerJson(truncatedColon);
+        assert.ok(recoveredColon);
+        assert.equal(recoveredColon.scene_summary, 'Brief summary.');
+
+        // 3. Scribe truncated mid-array / mid-boolean
+        const truncatedScribe = `{"scene":{"location":"Medical Bay","time":"22:10","weather":"sterile hum","present_actors":["Tom","Nova"],"physical_scars_added":[],"physical_scars_resolved":[]},"beats":[{"kind":"fact","summary":"Nova finished her burger.","evidence_quote":"She tossed the wrapper into the bin.","entities":["Nova"],"visibility":"scene","witnesses":["Tom","Nova"]}],"state_changed":tru`;
+        const recoveredScribe = parseScribeJson(truncatedScribe);
+        assert.ok(recoveredScribe, 'Expected truncated Scribe JSON to be auto-repaired');
+        assert.equal(recoveredScribe.scene.location, 'Medical Bay');
+        assert.equal(recoveredScribe.beats.length, 1);
+        assert.equal(recoveredScribe.beats[0].summary, 'Nova finished her burger.');
     });
 });
 
