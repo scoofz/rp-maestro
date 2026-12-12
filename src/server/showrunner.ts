@@ -49,7 +49,8 @@ const MAX_MESSAGE_CHARS = 2400;
 const MAX_CLOCKS = 8;
 const MAX_PRESSURES = 6;
 const MAX_OFFSCREEN_LOG = 12;
-const DIRECT_LINUX_TIMEOUT_MS = 120_000;
+const DIRECT_LINUX_TIMEOUT_MS = 150_000;
+const FIRST_TOKEN_STALL_TIMEOUT_MS = 60_000;
 const SHOWRUNNER_MAX_TOKENS = 3072;
 const SHOWRUNNER_SIGMA_MAX_TOKENS = 3072;
 const RUNAWAY_REASONING_CHARS = 1800;
@@ -636,8 +637,19 @@ interface StreamTelemetry {
     tier: number;
     contentChars: number;
     reasoningChars: number;
+    rawChunks: number;
+    startedAt: number;
+    firstTokenAt: number | null;
     tail: string;
     timedOut: boolean;
+    firstTokenStalled: boolean;
+}
+
+class FirstTokenStallError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'FirstTokenStallError';
+    }
 }
 
 function hasCompleteTopLevelJsonWithTrailingSpace(raw: string): {
@@ -689,9 +701,11 @@ function hasCompleteTopLevelJsonWithTrailingSpace(raw: string): {
 
 async function readShowrunnerSseContent(
     resp: Response,
-    controller: AbortController,
+    tierController: AbortController,
+    outerController: AbortController,
     callerSignal: AbortSignal | undefined,
     telemetry: StreamTelemetry,
+    firstTokenTimeoutMs: number | null,
     onProgress?: (note: string) => void,
 ): Promise<string> {
     const body = resp.body;
@@ -705,6 +719,27 @@ async function readShowrunnerSseContent(
     let reasoningChars = 0;
     let finishReason = 'unknown';
     let lastReportAt = 0;
+
+    let firstTokenTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearFirstTokenTimer = () => {
+        if (firstTokenTimer !== null) {
+            clearTimeout(firstTokenTimer);
+            firstTokenTimer = null;
+        }
+    };
+    if (firstTokenTimeoutMs !== null && firstTokenTimeoutMs > 0) {
+        firstTokenTimer = setTimeout(() => {
+            if (telemetry.contentChars === 0 && telemetry.reasoningChars === 0 && !telemetry.timedOut) {
+                telemetry.firstTokenStalled = true;
+                const elapsedMs = Date.now() - telemetry.startedAt;
+                tierController.abort(
+                    new FirstTokenStallError(
+                        `Linux Showrunner first-token stall on tier ${telemetry.tier} after ${Math.round(firstTokenTimeoutMs / 1000)}s (elapsed_ms=${elapsedMs}, raw_chunks=${telemetry.rawChunks})`,
+                    ),
+                );
+            }
+        }, firstTokenTimeoutMs);
+    }
 
     const reportProgress = (force = false) => {
         if (!onProgress) return;
@@ -754,10 +789,18 @@ async function readShowrunnerSseContent(
         const deltaReasoning = src?.reasoning_content ?? src?.reasoning ?? '';
         if (typeof deltaReasoning === 'string' && deltaReasoning.length > 0) {
             reasoningChars += deltaReasoning.length;
+            if (telemetry.firstTokenAt === null) {
+                telemetry.firstTokenAt = Date.now();
+                clearFirstTokenTimer();
+            }
         }
         const deltaContent = src?.content ?? '';
         if (typeof deltaContent === 'string' && deltaContent.length > 0) {
             content += deltaContent;
+            if (telemetry.firstTokenAt === null) {
+                telemetry.firstTokenAt = Date.now();
+                clearFirstTokenTimer();
+            }
         }
         telemetry.contentChars = content.length;
         telemetry.reasoningChars = reasoningChars;
@@ -769,7 +812,7 @@ async function readShowrunnerSseContent(
             visibleAfterThink.length === 0 && /<think\b/i.test(content) ? content.length : 0;
         const effectiveReasoning = Math.max(reasoningChars, inlineThinkChars);
         if (effectiveReasoning > RUNAWAY_REASONING_CHARS && visibleAfterThink.length === 0) {
-            controller.abort(
+            tierController.abort(
                 new EmptyCompletionError(
                     `Linux Showrunner runaway thinking aborted (reasoning_chars=${effectiveReasoning}, content_chars=0)`,
                 ),
@@ -793,20 +836,20 @@ async function readShowrunnerSseContent(
     };
 
     const readChunk = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
-        if (controller.signal.aborted) {
-            return Promise.reject(controller.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        if (tierController.signal.aborted) {
+            return Promise.reject(tierController.signal.reason ?? new DOMException('Aborted', 'AbortError'));
         }
         return new Promise((resolve, reject) => {
             const onAbort = () =>
-                reject(controller.signal.reason ?? new DOMException('Aborted', 'AbortError'));
-            controller.signal.addEventListener('abort', onAbort, { once: true });
+                reject(tierController.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            tierController.signal.addEventListener('abort', onAbort, { once: true });
             reader.read().then(
                 (res) => {
-                    controller.signal.removeEventListener('abort', onAbort);
+                    tierController.signal.removeEventListener('abort', onAbort);
                     resolve(res);
                 },
                 (err) => {
-                    controller.signal.removeEventListener('abort', onAbort);
+                    tierController.signal.removeEventListener('abort', onAbort);
                     reject(err);
                 },
             );
@@ -818,6 +861,7 @@ async function readShowrunnerSseContent(
         while (!streamDone) {
             const { value, done } = await readChunk();
             if (done) break;
+            telemetry.rawChunks++;
             buffer += decoder.decode(value, { stream: true });
             const lines = buffer.split(/\r?\n/);
             buffer = lines.pop() ?? '';
@@ -837,16 +881,21 @@ async function readShowrunnerSseContent(
             handleSseLine(buffer);
         }
     } catch (err) {
+        if (telemetry.firstTokenStalled && tierController.signal.reason instanceof FirstTokenStallError) {
+            await reader.cancel().catch(() => {});
+            throw tierController.signal.reason;
+        }
         if (telemetry.timedOut && !callerSignal?.aborted && content.trim().length >= 80) {
             await reader.cancel().catch(() => {});
             return content;
         }
-        if (telemetry.timedOut && controller.signal.reason instanceof Error) {
+        if (telemetry.timedOut && outerController.signal.reason instanceof Error) {
             await reader.cancel().catch(() => {});
-            throw controller.signal.reason;
+            throw outerController.signal.reason;
         }
         throw err;
     } finally {
+        clearFirstTokenTimer();
         reader.releaseLock();
     }
 
@@ -863,7 +912,12 @@ export async function callDirectLinuxShowrunner(
     model: string,
     messages: PromptMessage[],
     signal?: AbortSignal,
-    opts?: { forceJsonObject?: boolean; onProgress?: (note: string) => void; timeoutMs?: number },
+    opts?: {
+        forceJsonObject?: boolean;
+        onProgress?: (note: string) => void;
+        timeoutMs?: number;
+        firstTokenTimeoutMs?: number;
+    },
 ): Promise<string> {
     const endpoint = normalizeChatCompletionsUrl(linuxUrl);
     return withLinuxEndpointQueue(endpoint, signal, async () => {
@@ -874,22 +928,27 @@ export async function callDirectLinuxShowrunner(
             tier: startTier,
             contentChars: 0,
             reasoningChars: 0,
+            rawChunks: 0,
+            startedAt: Date.now(),
+            firstTokenAt: null,
             tail: '',
             timedOut: false,
+            firstTokenStalled: false,
         };
         const timeoutMs = opts?.timeoutMs ?? DIRECT_LINUX_TIMEOUT_MS;
-        const controller = new AbortController();
+        const outerController = new AbortController();
         const timer = setTimeout(() => {
             telemetry.timedOut = true;
             const timeoutSec = Math.round(timeoutMs / 1000);
-            controller.abort(
+            const elapsedMs = Date.now() - telemetry.startedAt;
+            outerController.abort(
                 new Error(
-                    `Linux Showrunner timed out after ${timeoutSec}s (phase=${telemetry.phase}, tier=${telemetry.tier}, content_chars=${telemetry.contentChars}, reasoning_chars=${telemetry.reasoningChars}, tail="${telemetry.tail || '(empty)'}")`,
+                    `Linux Showrunner timed out after ${timeoutSec}s (phase=${telemetry.phase}, tier=${telemetry.tier}, elapsed_ms=${elapsedMs}, raw_chunks=${telemetry.rawChunks}, content_chars=${telemetry.contentChars}, reasoning_chars=${telemetry.reasoningChars}, tail="${telemetry.tail || '(empty)'}")`,
                 ),
             );
         }, timeoutMs);
-        const onAbort = () => controller.abort(signal?.reason);
-        if (signal?.aborted) controller.abort(signal.reason);
+        const onAbort = () => outerController.abort(signal?.reason);
+        if (signal?.aborted) outerController.abort(signal.reason);
         else signal?.addEventListener('abort', onAbort, { once: true });
 
         try {
@@ -899,20 +958,19 @@ export async function callDirectLinuxShowrunner(
                 temperature: 0.4,
                 max_tokens: SHOWRUNNER_MAX_TOKENS,
                 stream: true,
+                cache_prompt: true,
             };
 
             const tiers: Array<Record<string, unknown>> = [
-                // Tier 0: Qwen4 verified thinking-off pair + reasoning_budget: 0 + json_object
+                // Tier 0: Qwen4 verified thinking-off pair + json_object (NO conflicting reasoning_budget: 0)
                 {
                     ...coreBody,
                     response_format: { type: 'json_object' },
                     chat_template_kwargs: { enable_thinking: false, reasoning_effort: 'off' },
-                    reasoning_budget: 0,
                 },
-                // Tier 1: Qwen4 thinking-off pair without reasoning_budget
+                // Tier 1: Qwen4 thinking-off pair WITHOUT GBNF response_format (zero grammar stalls)
                 {
                     ...coreBody,
-                    response_format: { type: 'json_object' },
                     chat_template_kwargs: { enable_thinking: false, reasoning_effort: 'off' },
                 },
                 // Tier 2: enable_thinking: false only
@@ -932,46 +990,88 @@ export async function callDirectLinuxShowrunner(
             for (let tier = startTier; tier < tiers.length; tier++) {
                 telemetry.phase = 'connecting';
                 telemetry.tier = tier;
-                let resp: Response;
+                telemetry.contentChars = 0;
+                telemetry.reasoningChars = 0;
+                telemetry.rawChunks = 0;
+                telemetry.firstTokenAt = null;
+                telemetry.tail = '';
+                telemetry.firstTokenStalled = false;
+
+                const tierController = new AbortController();
+                const onOuterAbort = () => tierController.abort(outerController.signal.reason);
+                if (outerController.signal.aborted) {
+                    tierController.abort(outerController.signal.reason);
+                } else {
+                    outerController.signal.addEventListener('abort', onOuterAbort, { once: true });
+                }
+
                 try {
-                    resp = await fetch(endpoint, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(tiers[tier]),
-                        signal: controller.signal,
-                    });
-                } catch (err) {
-                    if (signal?.aborted) throw err;
-                    if (telemetry.timedOut && controller.signal.reason instanceof Error) {
-                        throw controller.signal.reason;
+                    let resp: Response;
+                    try {
+                        resp = await fetch(endpoint, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(tiers[tier]),
+                            signal: tierController.signal,
+                        });
+                    } catch (err) {
+                        if (signal?.aborted) throw err;
+                        if (telemetry.timedOut && outerController.signal.reason instanceof Error) {
+                            throw outerController.signal.reason;
+                        }
+                        if (err instanceof Error && err.message.includes('timed out')) throw err;
+                        const msg = err instanceof Error ? err.message : String(err);
+                        throw new Error(`Linux Showrunner fetch failed (${endpoint}): ${msg}`);
                     }
-                    if (err instanceof Error && err.message.includes('timed out')) throw err;
-                    const msg = err instanceof Error ? err.message : String(err);
-                    throw new Error(`Linux Showrunner fetch failed (${endpoint}): ${msg}`);
-                }
-                if (resp.ok) {
-                    showrunnerEndpointTierCache.set(endpoint, tier);
-                    const contentType = (resp.headers?.get?.('content-type') || '').toLowerCase();
-                    if (contentType.includes('text/event-stream')) {
-                        telemetry.phase = 'streaming';
-                        return await readShowrunnerSseContent(
-                            resp,
-                            controller,
-                            signal,
-                            telemetry,
-                            opts?.onProgress,
-                        );
+                    if (resp.ok) {
+                        const contentType = (resp.headers?.get?.('content-type') || '').toLowerCase();
+                        if (contentType.includes('text/event-stream')) {
+                            telemetry.phase = 'streaming';
+                            opts?.onProgress?.('Showrunner : préfill en cours…');
+                            const firstTokenBudget =
+                                tier === 0
+                                    ? (opts?.firstTokenTimeoutMs ?? FIRST_TOKEN_STALL_TIMEOUT_MS)
+                                    : null;
+                            try {
+                                const result = await readShowrunnerSseContent(
+                                    resp,
+                                    tierController,
+                                    outerController,
+                                    signal,
+                                    telemetry,
+                                    firstTokenBudget,
+                                    opts?.onProgress,
+                                );
+                                showrunnerEndpointTierCache.set(endpoint, tier);
+                                return result;
+                            } catch (streamErr) {
+                                if (
+                                    streamErr instanceof FirstTokenStallError &&
+                                    tier === 0 &&
+                                    !signal?.aborted &&
+                                    !telemetry.timedOut
+                                ) {
+                                    showrunnerEndpointTierCache.delete(endpoint);
+                                    opts?.onProgress?.('Showrunner : bascule sans GBNF (Tier 1)…');
+                                    continue;
+                                }
+                                throw streamErr;
+                            }
+                        }
+                        showrunnerEndpointTierCache.set(endpoint, tier);
+                        return extractShowrunnerChatContent(await resp.text());
                     }
-                    return extractShowrunnerChatContent(await resp.text());
-                }
-                const errText = await resp.text();
-                lastStatus = resp.status;
-                lastText = errText;
-                if (!isFallbackableResponse(resp.status, errText)) {
-                    break;
-                }
-                if (tier === cachedTier && cachedTier > 0) {
-                    showrunnerEndpointTierCache.delete(endpoint);
+                    const errText = await resp.text();
+                    lastStatus = resp.status;
+                    lastText = errText;
+                    if (!isFallbackableResponse(resp.status, errText)) {
+                        break;
+                    }
+                    if (tier === cachedTier && cachedTier > 0) {
+                        showrunnerEndpointTierCache.delete(endpoint);
+                    }
+                } finally {
+                    outerController.signal.removeEventListener('abort', onOuterAbort);
                 }
             }
 

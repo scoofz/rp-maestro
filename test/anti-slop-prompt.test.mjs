@@ -637,7 +637,7 @@ Here is a quick note {"debug":true} followed by the payload:
         assert.equal(parsedSr.clocks[0].title, 'Port Audit');
     });
 
-    it('callDirectLinuxScribe & callDirectLinuxShowrunner send Qwen4 dual no-think kwargs + json_object + stream:true, handle HTTP 500 Jinja fallback + tier cache, and parse/fast-abort SSE streams', async () => {
+    it('callDirectLinuxScribe & callDirectLinuxShowrunner send cache_prompt:true + Qwen4 dual no-think kwargs (no reasoning_budget) + stream:true, handle HTTP 500 Jinja fallback + tier cache, and parse/fast-abort SSE streams', async () => {
         const origFetch = globalThis.fetch;
         clearScribeEndpointTierCache();
         clearShowrunnerEndpointTierCache();
@@ -648,11 +648,11 @@ Here is a quick note {"debug":true} followed by the payload:
                 const body = JSON.parse(init.body);
                 sentBodies.push(body);
                 if (sentBodies.length === 1) {
-                    // Reject Tier 0 (reasoning_budget: 0) with HTTP 400
-                    return { ok: false, status: 400, headers: new Headers(), text: async () => 'unsupported reasoning_budget' };
+                    // Reject Tier 0 (json_object + dual kwargs) with HTTP 400
+                    return { ok: false, status: 400, headers: new Headers(), text: async () => 'unsupported response_format' };
                 }
                 if (sentBodies.length === 2) {
-                    // Reject Tier 1 (reasoning_effort: 'off') with HTTP 400
+                    // Reject Tier 1 (plain + dual kwargs) with HTTP 400
                     return { ok: false, status: 400, headers: new Headers(), text: async () => 'unsupported reasoning_effort' };
                 }
                 if (sentBodies.length === 3) {
@@ -682,17 +682,18 @@ Here is a quick note {"debug":true} followed by the payload:
             assert.equal(out, '{"scene":{"location":"Dock"}}');
             assert.equal(sentBodies.length, 4);
 
-            // Tier 0: json_object + BOTH enable_thinking:false & reasoning_effort:'off' + reasoning_budget:0 + stream:true + max_tokens 2048
+            // Tier 0: json_object + BOTH enable_thinking:false & reasoning_effort:'off' + cache_prompt:true + NO reasoning_budget + stream:true + max_tokens 2048
             assert.equal(sentBodies[0].response_format?.type, 'json_object');
             assert.deepEqual(sentBodies[0].chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'off' });
-            assert.equal(sentBodies[0].reasoning_budget, 0);
+            assert.equal(sentBodies[0].cache_prompt, true);
+            assert.equal('reasoning_budget' in sentBodies[0], false);
             assert.equal(sentBodies[0].stream, true);
             assert.equal(sentBodies[0].max_tokens, 2048);
 
-            // Tier 1: json_object + both kwargs, no reasoning_budget
-            assert.equal(sentBodies[1].response_format?.type, 'json_object');
+            // Tier 1: plain JSON (no response_format / no GBNF) + both kwargs + cache_prompt:true
+            assert.equal('response_format' in sentBodies[1], false);
             assert.deepEqual(sentBodies[1].chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'off' });
-            assert.equal('reasoning_budget' in sentBodies[1], false);
+            assert.equal(sentBodies[1].cache_prompt, true);
 
             // Tier 2: json_object + enable_thinking only (rejected with HTTP 500 Jinja)
             assert.deepEqual(sentBodies[2].chat_template_kwargs, { enable_thinking: false });
@@ -724,7 +725,7 @@ Here is a quick note {"debug":true} followed by the payload:
             );
             assert.equal(oomCalls, 1);
 
-            // Test 2: SSE streaming with live onProgress callback
+            // Test 2: SSE streaming with live onProgress callback (including prefill status)
             clearScribeEndpointTierCache();
             const progressMsgs = [];
             const sseStream = new ReadableStream({
@@ -752,7 +753,7 @@ Here is a quick note {"debug":true} followed by the payload:
                 { onProgress: (m) => progressMsgs.push(m) },
             );
             assert.equal(sseOut, '{"scene":{"location":"Pier"}}');
-            assert.ok(progressMsgs.length >= 1, 'Expected live onProgress callback during SSE stream');
+            assert.ok(progressMsgs.some((m) => /préfill/i.test(m)), `Expected prefill progress message, got ${JSON.stringify(progressMsgs)}`);
 
             // Test 3: SSE fast-abort when reasoning_content > 1800 chars with 0 visible content
             clearShowrunnerEndpointTierCache();
@@ -791,8 +792,9 @@ Here is a quick note {"debug":true} followed by the payload:
             );
             assert.ok(chunksPulled <= 6, `Expected fast-abort around 1800 reasoning chars, pulled ${chunksPulled} chunks`);
             assert.equal(srBody.max_tokens, 3072);
+            assert.equal(srBody.cache_prompt, true);
             assert.equal(srBody.stream, true);
-            assert.equal(srBody.reasoning_budget, 0);
+            assert.equal('reasoning_budget' in srBody, false);
             assert.deepEqual(srBody.chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'off' });
 
             // Test 4: Network fetch error wraps target endpoint URL clearly
@@ -964,9 +966,71 @@ Here is a quick note {"debug":true} followed by the payload:
                     assert.ok(err.message.includes('phase=connecting'), `Expected phase=connecting in: ${err.message}`);
                     assert.ok(err.message.includes('tier=0'), `Expected tier=0 in: ${err.message}`);
                     assert.ok(err.message.includes('content_chars=0'), `Expected content_chars=0 in: ${err.message}`);
+                    assert.ok(/elapsed_ms=\d+/.test(err.message), `Expected elapsed_ms in: ${err.message}`);
+                    assert.ok(err.message.includes('raw_chunks=0'), `Expected raw_chunks=0 in: ${err.message}`);
                     return true;
                 },
             );
+
+            // 4c. Tier 0 first-token stall (0 tokens for firstTokenTimeoutMs) auto-falls back to Tier 1 (plain JSON without GBNF) & caches Tier 1!
+            clearScribeEndpointTierCache();
+            const stallBodies = [];
+            const stallProgress = [];
+            globalThis.fetch = async (_url, init) => {
+                const body = JSON.parse(init.body);
+                stallBodies.push(body);
+                if (body.response_format?.type === 'json_object') {
+                    // Simulate Tier 0 GBNF stall: HTTP 200 SSE that emits 0 tokens forever
+                    return {
+                        ok: true,
+                        status: 200,
+                        headers: new Headers({ 'content-type': 'text/event-stream' }),
+                        body: new ReadableStream({ start() {} }),
+                    };
+                }
+                // Tier 1 (plain JSON without GBNF) responds immediately!
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'text/event-stream' }),
+                    body: new ReadableStream({
+                        start(controller) {
+                            const enc = new TextEncoder();
+                            controller.enqueue(
+                                enc.encode('data: {"choices":[{"delta":{"content":"{\\"scene\\":{\\"location\\":\\"Tier1PlainDock\\"}}"}}]}\n\n'),
+                            );
+                            controller.enqueue(enc.encode('data: [DONE]\n\n'));
+                            controller.close();
+                        },
+                    }),
+                };
+            };
+
+            const fallbackOut = await callDirectLinuxScribe(
+                'http://127.0.0.1:8081/v1',
+                'qwen4-35b-a3b',
+                [{ role: 'user', content: 'extract' }],
+                undefined,
+                { timeoutMs: 2000, firstTokenTimeoutMs: 50, onProgress: (m) => stallProgress.push(m) },
+            );
+            assert.equal(parseScribeJson(fallbackOut)?.scene.location, 'Tier1PlainDock');
+            assert.equal(stallBodies.length, 2, 'Expected Tier 0 stall -> automatic Tier 1 retry');
+            assert.equal(stallBodies[0].response_format?.type, 'json_object');
+            assert.equal('response_format' in stallBodies[1], false);
+            assert.ok(stallProgress.some((m) => /Tier 1/i.test(m)), `Expected Tier 1 fallback progress note, got ${JSON.stringify(stallProgress)}`);
+
+            // Subsequent call must hit cached Tier 1 directly (1 request only, zero stall!)
+            const beforeCachedTier1 = stallBodies.length;
+            const cachedTier1Out = await callDirectLinuxScribe(
+                'http://127.0.0.1:8081/v1',
+                'qwen4-35b-a3b',
+                [{ role: 'user', content: 'extract again' }],
+                undefined,
+                { timeoutMs: 2000, firstTokenTimeoutMs: 50 },
+            );
+            assert.equal(parseScribeJson(cachedTier1Out)?.scene.location, 'Tier1PlainDock');
+            assert.equal(stallBodies.length, beforeCachedTier1 + 1);
+            assert.equal('response_format' in stallBodies.at(-1), false);
 
             // 4b. Mid-stream timeout with >= 80 chars of partial JSON salvages the partial content cleanly
             const stallingStream = new ReadableStream({
