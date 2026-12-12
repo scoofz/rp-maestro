@@ -95,3 +95,7 @@ npm test            # unit + live Project Sigma host & client harness tests
 ## License
 
 [MIT](./LICENSE)
+
+
+## Like my Work? 
+Buy me a coffee : https://buymeacoffee.com/vplavacm
