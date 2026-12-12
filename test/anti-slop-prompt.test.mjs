@@ -845,6 +845,160 @@ Here is a quick note {"debug":true} followed by the payload:
         assert.equal(recoveredScribe.beats.length, 1);
         assert.equal(recoveredScribe.beats[0].summary, 'Nova finished her burger.');
     });
+
+    it('SSE reader returns immediately on [DONE] keep-alive sockets, early-stops on trailing/runaway whitespace, and reports diagnostic timeout / partial salvage', async () => {
+        const origFetch = globalThis.fetch;
+        clearScribeEndpointTierCache();
+        clearShowrunnerEndpointTierCache();
+        try {
+            // 1. Keep-alive SSE socket that sends [DONE] and NEVER closes
+            let keepAliveCanceled = false;
+            const keepAliveStream = new ReadableStream({
+                start(controller) {
+                    const enc = new TextEncoder();
+                    controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"{\\"scene\\":{\\"location\\":\\"KeepAliveDock\\"}}"}}]}\n\n'));
+                    controller.enqueue(enc.encode('data: [DONE]\n\n'));
+                    // Intentionally never call controller.close()!
+                },
+                cancel() {
+                    keepAliveCanceled = true;
+                },
+            });
+            globalThis.fetch = async () => ({
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/event-stream' }),
+                body: keepAliveStream,
+            });
+
+            const t0 = Date.now();
+            const keepAliveOut = await callDirectLinuxScribe(
+                'http://127.0.0.1:8081/v1',
+                'qwen4-35b-a3b',
+                [{ role: 'user', content: 'extract' }],
+                undefined,
+                { timeoutMs: 2000 },
+            );
+            assert.equal(keepAliveOut, '{"scene":{"location":"KeepAliveDock"}}');
+            assert.equal(keepAliveCanceled, true, 'Expected keep-alive reader to be canceled immediately on [DONE]');
+            assert.ok(Date.now() - t0 < 500, 'Expected immediate return on [DONE], not timeout');
+
+            // 2. Completed JSON followed by endless trailing newlines (no [DONE], no close)
+            let wsChunks = 0;
+            const trailingWsStream = new ReadableStream({
+                pull(controller) {
+                    wsChunks++;
+                    const enc = new TextEncoder();
+                    const chunkText = wsChunks === 1 ? '{"scene":{"location":"EarlyStopBay"}}' : '\n\n\n\n\n\n';
+                    const payload = JSON.stringify({ choices: [{ delta: { content: chunkText } }] });
+                    controller.enqueue(enc.encode(`data: ${payload}\n\n`));
+                },
+            });
+            globalThis.fetch = async () => ({
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/event-stream' }),
+                body: trailingWsStream,
+            });
+
+            const earlyOut = await callDirectLinuxScribe(
+                'http://127.0.0.1:8081/v1',
+                'qwen4-35b-a3b',
+                [{ role: 'user', content: 'extract' }],
+                undefined,
+                { timeoutMs: 2000 },
+            );
+            assert.equal(parseScribeJson(earlyOut)?.scene.location, 'EarlyStopBay');
+            assert.ok(wsChunks <= 8, `Expected early-stop on trailing whitespace after completed JSON, pulled ${wsChunks}`);
+
+            // 3. Mid-JSON runaway whitespace loop (> 250 spaces) -> early-stops & salvages via repairTruncatedJson
+            let runawayChunks = 0;
+            const runawayWsStream = new ReadableStream({
+                pull(controller) {
+                    runawayChunks++;
+                    const enc = new TextEncoder();
+                    const chunkText =
+                        runawayChunks === 1
+                            ? '{"scene_summary":"Tom and Nova left the bay.","clocks":[{"id":"c1","title":"Audit","progress":2,"max":4,"stakes":"access"}],"pressures":['
+                            : ' '.repeat(70);
+                    const payload = JSON.stringify({ choices: [{ delta: { content: chunkText } }] });
+                    controller.enqueue(enc.encode(`data: ${payload}\n\n`));
+                },
+            });
+            globalThis.fetch = async () => ({
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/event-stream' }),
+                body: runawayWsStream,
+            });
+
+            const runawayOut = await callDirectLinuxShowrunner(
+                'http://127.0.0.1:8081/v1',
+                'qwen4-35b-a3b',
+                [{ role: 'user', content: 'analyze' }],
+                undefined,
+                { timeoutMs: 2000 },
+            );
+            const salvagedRunaway = parseShowrunnerJson(runawayOut);
+            assert.ok(salvagedRunaway);
+            assert.equal(salvagedRunaway.scene_summary, 'Tom and Nova left the bay.');
+            assert.equal(salvagedRunaway.clocks[0].title, 'Audit');
+            assert.ok(runawayChunks <= 8, `Expected runaway whitespace stop, pulled ${runawayChunks}`);
+
+            // 4a. Connecting timeout reports phase=connecting + tier + content_chars
+            clearScribeEndpointTierCache();
+            globalThis.fetch = async (_url, init) =>
+                new Promise((_resolve, reject) => {
+                    init.signal.addEventListener('abort', () => reject(init.signal.reason ?? new Error('aborted')), { once: true });
+                });
+            await assert.rejects(
+                () =>
+                    callDirectLinuxScribe(
+                        'http://127.0.0.1:8081/v1',
+                        'qwen4-35b-a3b',
+                        [{ role: 'user', content: 'extract' }],
+                        undefined,
+                        { timeoutMs: 50 },
+                    ),
+                (err) => {
+                    assert.ok(err.message.includes('phase=connecting'), `Expected phase=connecting in: ${err.message}`);
+                    assert.ok(err.message.includes('tier=0'), `Expected tier=0 in: ${err.message}`);
+                    assert.ok(err.message.includes('content_chars=0'), `Expected content_chars=0 in: ${err.message}`);
+                    return true;
+                },
+            );
+
+            // 4b. Mid-stream timeout with >= 80 chars of partial JSON salvages the partial content cleanly
+            const stallingStream = new ReadableStream({
+                start(controller) {
+                    const enc = new TextEncoder();
+                    const partial =
+                        '{"scene":{"location":"Stalled Hangar","time":"23:00","weather":"fog","present_actors":["Tom","Nova"]},"beats":[{"kind":"fact","summary":"Door jammed.","evidence_quote":"The bolt snapped."';
+                    const payload = JSON.stringify({ choices: [{ delta: { content: partial } }] });
+                    controller.enqueue(enc.encode(`data: ${payload}\n\n`));
+                    // Stall forever without sending more bytes or closing
+                },
+            });
+            globalThis.fetch = async () => ({
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/event-stream' }),
+                body: stallingStream,
+            });
+            const salvagedTimeout = await callDirectLinuxScribe(
+                'http://127.0.0.1:8081/v1',
+                'qwen4-35b-a3b',
+                [{ role: 'user', content: 'extract' }],
+                undefined,
+                { timeoutMs: 70 },
+            );
+            assert.equal(parseScribeJson(salvagedTimeout)?.scene.location, 'Stalled Hangar');
+        } finally {
+            clearScribeEndpointTierCache();
+            clearShowrunnerEndpointTierCache();
+            globalThis.fetch = origFetch;
+        }
+    });
 });
 
 describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Momentum, i18n & /cmd', () => {

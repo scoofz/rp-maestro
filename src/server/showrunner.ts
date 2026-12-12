@@ -631,9 +631,67 @@ function extractShowrunnerChatContent(responseText: string): string {
     return content;
 }
 
+interface StreamTelemetry {
+    phase: 'connecting' | 'streaming';
+    tier: number;
+    contentChars: number;
+    reasoningChars: number;
+    tail: string;
+    timedOut: boolean;
+}
+
+function hasCompleteTopLevelJsonWithTrailingSpace(raw: string): {
+    complete: boolean;
+    trailingWhitespace: number;
+} {
+    let cleaned = stripThinkAndFences(raw);
+    cleaned = cleaned.replace(/^```(?:json)?\s*\n?/i, '').trimStart();
+    const start = cleaned.indexOf('{');
+    if (start < 0) return { complete: false, trailingWhitespace: 0 };
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let closeIdx = -1;
+    for (let i = start; i < cleaned.length; i++) {
+        const ch = cleaned[i];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '"') {
+                inString = false;
+            }
+            continue;
+        }
+        if (ch === '"') {
+            inString = true;
+        } else if (ch === '{') {
+            depth++;
+        } else if (ch === '}') {
+            depth--;
+            if (depth === 0) {
+                closeIdx = i;
+                break;
+            }
+        }
+    }
+    if (closeIdx < 0) return { complete: false, trailingWhitespace: 0 };
+    const after = cleaned.slice(closeIdx + 1);
+    if (!/^\s*(?:```\s*)?$/.test(after)) {
+        return { complete: false, trailingWhitespace: 0 };
+    }
+    const trailingWsMatch = raw.match(/\s+$/);
+    const trailingWhitespace = Math.max(after.length, trailingWsMatch ? trailingWsMatch[0].length : 0);
+    return { complete: true, trailingWhitespace };
+}
+
 async function readShowrunnerSseContent(
     resp: Response,
     controller: AbortController,
+    callerSignal: AbortSignal | undefined,
+    telemetry: StreamTelemetry,
     onProgress?: (note: string) => void,
 ): Promise<string> {
     const body = resp.body;
@@ -701,6 +759,9 @@ async function readShowrunnerSseContent(
         if (typeof deltaContent === 'string' && deltaContent.length > 0) {
             content += deltaContent;
         }
+        telemetry.contentChars = content.length;
+        telemetry.reasoningChars = reasoningChars;
+        telemetry.tail = compactTail(content);
         reportProgress(false);
 
         const visibleAfterThink = stripThinkAndFences(content);
@@ -717,26 +778,74 @@ async function readShowrunnerSseContent(
                 `Linux Showrunner runaway thinking aborted (reasoning_chars=${effectiveReasoning}, content_chars=0)`,
             );
         }
+
+        // Early-stop on runaway whitespace loops
+        if (/\s{250,}$/.test(content)) {
+            return true;
+        }
+        // Early-stop once a complete top-level JSON object is followed by trailing whitespace or finish_reason
+        const jsonCheck = hasCompleteTopLevelJsonWithTrailingSpace(content);
+        if (jsonCheck.complete && (jsonCheck.trailingWhitespace >= 16 || finishReason !== 'unknown')) {
+            return true;
+        }
+
         return false;
     };
 
+    const readChunk = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+        if (controller.signal.aborted) {
+            return Promise.reject(controller.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        }
+        return new Promise((resolve, reject) => {
+            const onAbort = () =>
+                reject(controller.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            reader.read().then(
+                (res) => {
+                    controller.signal.removeEventListener('abort', onAbort);
+                    resolve(res);
+                },
+                (err) => {
+                    controller.signal.removeEventListener('abort', onAbort);
+                    reject(err);
+                },
+            );
+        });
+    };
+
+    let streamDone = false;
     try {
-        while (true) {
-            const { value, done } = await reader.read();
+        while (!streamDone) {
+            const { value, done } = await readChunk();
             if (done) break;
             buffer += decoder.decode(value, { stream: true });
             const lines = buffer.split(/\r?\n/);
             buffer = lines.pop() ?? '';
             for (const line of lines) {
                 if (handleSseLine(line)) {
+                    streamDone = true;
                     reportProgress(true);
                     break;
                 }
             }
+            if (streamDone) {
+                await reader.cancel().catch(() => {});
+                break;
+            }
         }
-        if (buffer.trim()) {
+        if (!streamDone && buffer.trim()) {
             handleSseLine(buffer);
         }
+    } catch (err) {
+        if (telemetry.timedOut && !callerSignal?.aborted && content.trim().length >= 80) {
+            await reader.cancel().catch(() => {});
+            return content;
+        }
+        if (telemetry.timedOut && controller.signal.reason instanceof Error) {
+            await reader.cancel().catch(() => {});
+            throw controller.signal.reason;
+        }
+        throw err;
     } finally {
         reader.releaseLock();
     }
@@ -754,14 +863,31 @@ export async function callDirectLinuxShowrunner(
     model: string,
     messages: PromptMessage[],
     signal?: AbortSignal,
-    opts?: { forceJsonObject?: boolean; onProgress?: (note: string) => void },
+    opts?: { forceJsonObject?: boolean; onProgress?: (note: string) => void; timeoutMs?: number },
 ): Promise<string> {
     const endpoint = normalizeChatCompletionsUrl(linuxUrl);
     return withLinuxEndpointQueue(endpoint, signal, async () => {
+        const cachedTier = showrunnerEndpointTierCache.get(endpoint) ?? 0;
+        const startTier = cachedTier;
+        const telemetry: StreamTelemetry = {
+            phase: 'connecting',
+            tier: startTier,
+            contentChars: 0,
+            reasoningChars: 0,
+            tail: '',
+            timedOut: false,
+        };
+        const timeoutMs = opts?.timeoutMs ?? DIRECT_LINUX_TIMEOUT_MS;
         const controller = new AbortController();
         const timer = setTimeout(() => {
-            controller.abort(new Error('Linux Showrunner timed out'));
-        }, DIRECT_LINUX_TIMEOUT_MS);
+            telemetry.timedOut = true;
+            const timeoutSec = Math.round(timeoutMs / 1000);
+            controller.abort(
+                new Error(
+                    `Linux Showrunner timed out after ${timeoutSec}s (phase=${telemetry.phase}, tier=${telemetry.tier}, content_chars=${telemetry.contentChars}, reasoning_chars=${telemetry.reasoningChars}, tail="${telemetry.tail || '(empty)'}")`,
+                ),
+            );
+        }, timeoutMs);
         const onAbort = () => controller.abort(signal?.reason);
         if (signal?.aborted) controller.abort(signal.reason);
         else signal?.addEventListener('abort', onAbort, { once: true });
@@ -801,12 +927,11 @@ export async function callDirectLinuxShowrunner(
                 { ...coreBody },
             ];
 
-            const cachedTier = showrunnerEndpointTierCache.get(endpoint) ?? 0;
-            const startTier = cachedTier;
-
             let lastStatus = 0;
             let lastText = '';
             for (let tier = startTier; tier < tiers.length; tier++) {
+                telemetry.phase = 'connecting';
+                telemetry.tier = tier;
                 let resp: Response;
                 try {
                     resp = await fetch(endpoint, {
@@ -817,6 +942,9 @@ export async function callDirectLinuxShowrunner(
                     });
                 } catch (err) {
                     if (signal?.aborted) throw err;
+                    if (telemetry.timedOut && controller.signal.reason instanceof Error) {
+                        throw controller.signal.reason;
+                    }
                     if (err instanceof Error && err.message.includes('timed out')) throw err;
                     const msg = err instanceof Error ? err.message : String(err);
                     throw new Error(`Linux Showrunner fetch failed (${endpoint}): ${msg}`);
@@ -825,7 +953,14 @@ export async function callDirectLinuxShowrunner(
                     showrunnerEndpointTierCache.set(endpoint, tier);
                     const contentType = (resp.headers?.get?.('content-type') || '').toLowerCase();
                     if (contentType.includes('text/event-stream')) {
-                        return await readShowrunnerSseContent(resp, controller, opts?.onProgress);
+                        telemetry.phase = 'streaming';
+                        return await readShowrunnerSseContent(
+                            resp,
+                            controller,
+                            signal,
+                            telemetry,
+                            opts?.onProgress,
+                        );
                     }
                     return extractShowrunnerChatContent(await resp.text());
                 }
