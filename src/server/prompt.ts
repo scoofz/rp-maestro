@@ -21,6 +21,7 @@ import type {
     MaestroSettings,
     PressureFront,
     ShowrunnerNpcUpdate,
+    SlopState,
     SnapshotRow,
 } from '../shared/types.ts';
 
@@ -48,6 +49,7 @@ export interface RenderGmContextInput {
     latestUserMessage: string;
     chatLang?: ChatLang;
     pendingDirective?: string | null;
+    suppressedBans?: string[];
     activeTurnIndex?: number;
     msgIdToTurnIndex?: ReadonlyMap<number, number>;
 }
@@ -55,7 +57,14 @@ export interface RenderGmContextInput {
 const MAX_GOLDEN_CHARS = 520;
 const MAX_ARCHIVE_SUMMARIES = 12;
 const MAX_RETRIEVED_BEATS = 6;
+const MAX_DISPLAYED_SCARS = 5;
+const MAX_CLOUD_REST_MOTIFS = 4;
 const LANG_DETECT_WINDOW = 8;
+
+const CONTRACTION_RE =
+    /\b(?:doesn['’]t|didn['’]t|don['’]t|can['’]t|won['’]t|wasn['’]t|weren['’]t|isn['’]t|aren['’]t|haven['’]t|hasn['’]t|wouldn['’]t|couldn['’]t|shouldn['’]t|it['’]s|that['’]s|there['’]s|he['’]s|she['’]s|they['’]re|we['’]re|i['’]m|you['’]re|n['’]est|n['’]a|qu['’]il|qu['’]elle|d['’]un|d['’]une)\b/i;
+const BARE_ARTICLE_NOUN_RE =
+    /^(?:the|a|an|this|that|these|those|le|la|les|un|une|des)\s+[a-z\u00C0-\u017F'-]+$/i;
 
 const PASSIVE_HEADER_EN =
     'Passive GM reference only — do NOT recite it or use every item. Play ONE beat, ask at most ONE direct question (then STOP and let the user respond — never chain multiple questions or act/decide for the user), stay concise, and end cleanly.';
@@ -309,6 +318,182 @@ export function renderArchive(sceneSummaries: BeatRow[], chatLang: ChatLang = 'e
     return lines.join('\n');
 }
 
+function cleanMotifLabel(raw: string): string {
+    return String(raw || '')
+        .replace(/^[\s*_"'«»`.,;:—–\-()[\]]+|[\s*_"'«»`.,;:—–\-()[\]]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function escapeRegExp(str: string): string {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function scarMatchesAnyBan(scar: string, bans: readonly string[]): boolean {
+    const foldedScar = foldText(scar);
+    if (!foldedScar) return false;
+
+    for (const rawBan of bans) {
+        const cleanBan = foldText(cleanMotifLabel(rawBan));
+        if (cleanBan.length < 4) continue;
+        if (foldedScar.includes(cleanBan)) return true;
+
+        const banWords = tokenizeKeywords(cleanBan);
+        if (banWords.length === 0) continue;
+        if (banWords.length === 1) {
+            const w = banWords[0];
+            if (w.length >= 5 && new RegExp(`\\b${escapeRegExp(w)}\\b`).test(foldedScar)) {
+                return true;
+            }
+        } else if (banWords.every((w) => new RegExp(`\\b${escapeRegExp(w)}\\b`).test(foldedScar))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Self-hygiene filter for `physical_scars`:
+ * - When `filterByBans` is true, drops any scar containing an active banned/overused motif.
+ * - Deduplicates near-duplicate scars sharing >= 45% of non-stopword content tokens (keeping the shorter tag).
+ * - Caps output at `maxItems` (default 5).
+ */
+export function dedupeAndFilterScars(
+    scars: readonly string[],
+    effectiveBans: readonly string[],
+    filterByBans: boolean,
+    maxItems: number = MAX_DISPLAYED_SCARS,
+): string[] {
+    const kept: Array<{ text: string; tokens: Set<string> }> = [];
+
+    for (const raw of scars) {
+        const text = String(raw || '').trim();
+        if (!text) continue;
+        if (filterByBans && effectiveBans.length > 0 && scarMatchesAnyBan(text, effectiveBans)) {
+            continue;
+        }
+
+        const tokens = new Set(tokenizeKeywords(text));
+        let merged = false;
+        for (let i = 0; i < kept.length; i++) {
+            const existing = kept[i];
+            if (foldText(existing.text) === foldText(text)) {
+                merged = true;
+                break;
+            }
+            const minSize = Math.min(tokens.size, existing.tokens.size);
+            if (minSize > 0) {
+                let overlap = 0;
+                for (const t of tokens) {
+                    if (existing.tokens.has(t)) overlap += 1;
+                }
+                if (overlap / minSize >= 0.45) {
+                    if (text.length < existing.text.length) {
+                        kept[i] = { text, tokens };
+                    }
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        if (!merged) {
+            kept.push({ text, tokens });
+        }
+    }
+
+    return kept.slice(0, maxItems).map((k) => k.text);
+}
+
+/**
+ * Selects up to `maxMotifs` (default 4) high-signal, non-noisy overused motifs from `slop_state`
+ * to rest on cloud models (NanoGPT / Kimi) where local `logit_bias` isn't sent.
+ * Filters out suppressed bans, pure syntax/contractions, bare article+noun fragments, and character names.
+ */
+export function selectCloudRestMotifs(
+    slopState: SlopState | undefined | null,
+    suppressedBans: readonly string[] | undefined,
+    actorNames: readonly string[],
+    maxMotifs: number = MAX_CLOUD_REST_MOTIFS,
+): string[] {
+    if (!slopState) return [];
+
+    const suppressedSet = new Set(
+        (suppressedBans ?? []).map((b) => foldText(cleanMotifLabel(b))).filter(Boolean),
+    );
+    const actorTokenSet = new Set<string>();
+    for (const name of actorNames) {
+        for (const tok of tokenizeKeywords(name)) {
+            actorTokenSet.add(tok);
+        }
+    }
+
+    const ngramCounts = new Map<string, number>();
+    for (const ng of slopState.repeated_ngrams ?? []) {
+        const key = foldText(cleanMotifLabel(ng.phrase));
+        if (key) ngramCounts.set(key, Math.max(ngramCounts.get(key) ?? 0, ng.count));
+    }
+
+    const microTropeSet = new Set<string>();
+    for (const trope of slopState.micro_tropes ?? []) {
+        const key = foldText(cleanMotifLabel(trope));
+        if (key) microTropeSet.add(key);
+    }
+
+    const isNoisyMotif = (cleaned: string, allowBareArticleNoun: boolean): boolean => {
+        if (cleaned.length < 4) return true;
+        if (CONTRACTION_RE.test(cleaned)) return true;
+        if (!allowBareArticleNoun && BARE_ARTICLE_NOUN_RE.test(cleaned)) return true;
+
+        // Strip English possessive `'s` before extracting content tokens
+        const dePossessed = cleaned.replace(/['’]s\b/gi, '');
+        const contentWords = tokenizeKeywords(dePossessed);
+        if (contentWords.length === 0) return true;
+        if (actorTokenSet.size > 0 && contentWords.every((w) => actorTokenSet.has(w))) return true;
+        return false;
+    };
+
+    const chosen: string[] = [];
+    const seenKeys = new Set<string>();
+
+    const tryPush = (raw: string, allowBareArticleNoun: boolean, isUserExplicit: boolean): void => {
+        if (chosen.length >= maxMotifs) return;
+        const cleaned = cleanMotifLabel(raw);
+        const key = foldText(cleaned);
+        if (!key || suppressedSet.has(key) || seenKeys.has(key)) return;
+        if (!isUserExplicit && isNoisyMotif(cleaned, allowBareArticleNoun)) return;
+        if (isUserExplicit && cleaned.length < 3) return;
+        seenKeys.add(key);
+        chosen.push(cleaned);
+    };
+
+    // Tier 1: User-explicitly-added custom bans (present in dynamic_bans, not auto-generated from repeated_ngrams)
+    for (const ban of slopState.dynamic_bans ?? []) {
+        const key = foldText(cleanMotifLabel(ban));
+        if (!key || ngramCounts.has(key) || microTropeSet.has(key)) continue;
+        tryPush(ban, true, true);
+    }
+
+    // Tier 2: Scribe-flagged recurring micro_tropes
+    for (const trope of slopState.micro_tropes ?? []) {
+        tryPush(trope, true, false);
+    }
+
+    // Tier 3: Strong recurring n-grams (count >= 3) present in dynamic_bans (sorted by highest count)
+    const strongNgrams = [...(slopState.repeated_ngrams ?? [])]
+        .filter((ng) => ng.count >= 3)
+        .sort((a, b) => b.count - a.count);
+    const activeBanKeys = new Set(
+        (slopState.dynamic_bans ?? []).map((b) => foldText(cleanMotifLabel(b))).filter(Boolean),
+    );
+    for (const ng of strongNgrams) {
+        const key = foldText(cleanMotifLabel(ng.phrase));
+        if (!key || (activeBanKeys.size > 0 && !activeBanKeys.has(key))) continue;
+        tryPush(ng.phrase, false, false);
+    }
+
+    return chosen;
+}
+
 /**
  * Builds a concise FTS5 / keyword retrieval query from the latest user message + active scene context.
  */
@@ -354,6 +539,7 @@ export function renderGmContext(input: RenderGmContextInput): string {
         latestUserMessage,
         chatLang = 'en',
         pendingDirective,
+        suppressedBans,
         activeTurnIndex,
         msgIdToTurnIndex,
     } = input;
@@ -361,6 +547,13 @@ export function renderGmContext(input: RenderGmContextInput): string {
     const isFr = chatLang === 'fr';
     const sections: string[] = [];
     const presentActors = snapshot?.scene.present_actors ?? [];
+
+    const suppressedSet = new Set(
+        (suppressedBans ?? []).map((b) => foldText(cleanMotifLabel(b))).filter(Boolean),
+    );
+    const effectiveBans = (snapshot?.slop_state.dynamic_bans ?? [])
+        .map((b) => cleanMotifLabel(b))
+        .filter((b) => b && !suppressedSet.has(foldText(b)));
 
     // 0. One-Shot Director Directive (/cmd & Spotlight) — highest priority for THIS turn only
     const directiveText = pendingDirective?.trim() || '';
@@ -391,11 +584,19 @@ export function renderGmContext(input: RenderGmContextInput): string {
             );
         }
         if (snapshot.scene.physical_scars.length) {
-            sceneLines.push(
-                isFr
-                    ? `État physique & traces durables : ${snapshot.scene.physical_scars.join(' ; ')}.`
-                    : `Physical state & lasting marks: ${snapshot.scene.physical_scars.join('; ')}.`,
+            const cleanScars = dedupeAndFilterScars(
+                snapshot.scene.physical_scars,
+                effectiveBans,
+                settings.enableSlopAuditor,
+                MAX_DISPLAYED_SCARS,
             );
+            if (cleanScars.length) {
+                sceneLines.push(
+                    isFr
+                        ? `État physique & traces durables : ${cleanScars.join(' ; ')}.`
+                        : `Physical state & lasting marks: ${cleanScars.join('; ')}.`,
+                );
+            }
         }
         if (snapshot.entities.inventory.length) {
             sceneLines.push(
@@ -562,14 +763,34 @@ export function renderGmContext(input: RenderGmContextInput): string {
         }
     }
 
-    // 6. Positive Craft Nudge (ONLY when structural monotony detected; never lists banned words)
-    if (settings.enableSlopAuditor && snapshot?.slop_state.craft_nudge?.trim()) {
-        const nudge = snapshot.slop_state.craft_nudge.trim();
-        if (isFr || detectChatLanguage([nudge], 'en') !== 'fr') {
+    // 6. Positive Craft Nudge & Cloud-Effective Motif Rest (Anti-Slop for NanoGPT/cloud models)
+    if (settings.enableSlopAuditor && snapshot?.slop_state) {
+        if (snapshot.slop_state.craft_nudge?.trim()) {
+            const nudge = snapshot.slop_state.craft_nudge.trim();
+            if (isFr || detectChatLanguage([nudge], 'en') !== 'fr') {
+                sections.push(
+                    isFr
+                        ? `Note de rythme : ${nudge}`
+                        : `Pacing note: ${nudge}`,
+                );
+            }
+        }
+
+        const actorNames = [
+            ...presentActors,
+            ...cast.filter((c) => c.status === 'active').map((c) => c.name),
+        ];
+        const activeMotifs = selectCloudRestMotifs(
+            snapshot.slop_state,
+            suppressedBans,
+            actorNames,
+            MAX_CLOUD_REST_MOTIFS,
+        );
+        if (activeMotifs.length > 0) {
             sections.push(
                 isFr
-                    ? `Note de rythme : ${nudge}`
-                    : `Pacing note: ${nudge}`,
+                    ? `Détails surexploités à mettre au repos pour les prochains tours (utilise des images neuves) : ${activeMotifs.join(', ')}.`
+                    : `Overused details to rest for the next few turns (use fresh imagery instead): ${activeMotifs.join(', ')}.`,
             );
         }
     }
@@ -654,10 +875,12 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
                 : deps.ensureBench(db, chatId, culture, chatLang);
         }
 
+        const chatSlot = ctx.chatSlot.get<MaestroChatSlot>(db, chatId);
         const pendingDirectiveObj = deps.getPendingDirective
             ? deps.getPendingDirective(db, chatId)
-            : (ctx.chatSlot.get<MaestroChatSlot>(db, chatId)?.pendingDirective ?? null);
+            : (chatSlot?.pendingDirective ?? null);
         const pendingDirective = pendingDirectiveObj?.text?.trim() || null;
+        const suppressedBans = Array.isArray(chatSlot?.suppressedBans) ? chatSlot.suppressedBans : [];
 
         const latestUserMessage = deps.getLatestUserMessage(db, chatId, upTo);
         const query = buildRetrievalQuery(latestUserMessage, snapshot);
@@ -692,6 +915,7 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
             latestUserMessage,
             chatLang,
             pendingDirective,
+            suppressedBans,
             activeTurnIndex,
             msgIdToTurnIndex,
         });

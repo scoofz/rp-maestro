@@ -18,6 +18,7 @@ import {
 } from '../shared/types.ts';
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
+import { STOPWORDS } from '../shared/slop-lists.ts';
 
 export interface ScribeDeps {
     getSettings(db: Database): MaestroSettings;
@@ -65,7 +66,7 @@ interface StoredMessageRow {
 const MAX_TRANSCRIPT_MESSAGES = 4;
 const MAX_MESSAGE_CHARS = 3500;
 const MAX_SLOP_REPLIES = 10;
-const MAX_SCARS = 16;
+const MAX_SCARS = 6;
 const MAX_INVENTORY = 40;
 const MAX_BEATS_PER_TURN = 6;
 const DIRECT_LINUX_TIMEOUT_MS = 90_000;
@@ -877,6 +878,66 @@ export async function callDirectLinuxScribe(
     });
 }
 
+function extractScarContentTokens(text: string): Set<string> {
+    const cleaned = text
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/['’]s\b/g, '');
+    const tokens = cleaned.split(/[^a-z0-9]+/).filter((tok) => tok.length >= 3 && !STOPWORDS.has(tok));
+    return new Set(tokens);
+}
+
+function isNearDuplicateScar(a: string, b: string): boolean {
+    const normA = a.trim().toLowerCase();
+    const normB = b.trim().toLowerCase();
+    if (!normA || !normB) return false;
+    if (normA === normB) return true;
+    const tokA = extractScarContentTokens(normA);
+    const tokB = extractScarContentTokens(normB);
+    if (tokA.size === 0 || tokB.size === 0) return false;
+    let overlap = 0;
+    for (const tok of tokA) {
+        if (tokB.has(tok)) overlap++;
+    }
+    const minSize = Math.min(tokA.size, tokB.size);
+    return overlap / minSize >= 0.45 || overlap >= 2;
+}
+
+/**
+ * Merges durable physical scars with fuzzy content-word overlap deduplication
+ * so near-duplicate descriptions (e.g. repeated injury/body-tic phrasing) never stack.
+ */
+export function mergeScars(
+    base: string[],
+    added: string[],
+    removed: string[],
+    maxLen = MAX_SCARS,
+): string[] {
+    const cleanRemoved = removed.map((s) => s.trim()).filter(Boolean);
+    const isRemoved = (candidate: string): boolean =>
+        cleanRemoved.some((r) => isNearDuplicateScar(candidate, r));
+
+    const out: string[] = [];
+    const insertDeduped = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed || isRemoved(trimmed)) return;
+        const dupIdx = out.findIndex((existing) => isNearDuplicateScar(existing, trimmed));
+        if (dupIdx >= 0) {
+            // Keep the shorter, crisper tag instead of stacking near-duplicates
+            if (trimmed.length < out[dupIdx].length) {
+                out[dupIdx] = trimmed;
+            }
+            return;
+        }
+        out.push(trimmed);
+    };
+
+    for (const item of base) insertDeduped(item);
+    for (const item of added) insertDeduped(item);
+    return out.slice(-maxLen);
+}
+
 function mergeStringSet(base: string[], added: string[], removed: string[], maxLen: number): string[] {
     const removeKeys = new Set(removed.map((s) => s.trim().toLowerCase()).filter(Boolean));
     const seen = new Set<string>();
@@ -921,7 +982,7 @@ function buildScribeMessages(
         `- Write ALL natural-language strings strictly in ${targetLanguage} (matching the transcript language).`,
         '- `scene.location`, `scene.time`, `scene.weather`: carry forward previous values unless explicitly changed in the transcript.',
         '- `scene.present_actors`: exact list of characters physically present at the END of the latest reply.',
-        '- `scene.physical_scars_added` / `physical_scars_resolved`: durable physical consequences (wounds, broken doors, torn clothes, bloodstains, burned items).',
+        '- `scene.physical_scars_added` / `physical_scars_resolved`: ONLY durable, lasting physical injuries, broken/torn gear, or permanent room damage (short 2–6 word tags like "Tom\'s injured leg", "Nova\'s torn cape"). NEVER log transient gestures, heartbeats/arrhythmia skips, glances, posture shifts, suit flickers, or writing motions.',
         '- `inventory_added` / `inventory_removed`: tangible objects explicitly gained, handed over, consumed, or lost.',
         '- `beats`: at most 4 salient events/facts from the latest reply ONLY. EVERY beat MUST have a short verbatim `evidence_quote` copied word-for-word from the transcript.',
         '- `beats[].visibility`: "public" (known broadly), "scene" (witnessed by present actors), "private" (only specific named witnesses), "secret" (known only to one actor or unobserved).',
@@ -1176,7 +1237,7 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
         const nextPresentActors = parsed.scene.present_actors.length
             ? parsed.scene.present_actors
             : prevScene.present_actors;
-        const nextPhysicalScars = mergeStringSet(
+        const nextPhysicalScars = mergeScars(
             prevScene.physical_scars,
             parsed.scene.physical_scars_added,
             parsed.scene.physical_scars_resolved,

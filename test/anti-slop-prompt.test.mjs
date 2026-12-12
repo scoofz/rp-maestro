@@ -13,9 +13,9 @@ const { generateNpcSeed, isPhoneticCollision, normalizeForMatch } =
     await loadTs('src/server/casting-oracle.ts');
 const { stripPresenceHeader, analyzeSlopAndCadence } =
     await loadTs('src/server/slop-auditor.ts');
-const { trimHistoryStrided, renderGmContext, renderStyleAnchors, renderArchive } =
+const { trimHistoryStrided, renderGmContext, renderStyleAnchors, renderArchive, dedupeAndFilterScars, selectCloudRestMotifs } =
     await loadTs('src/server/prompt.ts');
-const { parseScribeJson, callDirectLinuxScribe, clearScribeEndpointTierCache } = await loadTs('src/server/scribe.ts');
+const { parseScribeJson, callDirectLinuxScribe, clearScribeEndpointTierCache, mergeScars } = await loadTs('src/server/scribe.ts');
 const {
     parseShowrunnerJson,
     mergeFrontsState,
@@ -1258,5 +1258,144 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
         });
 
         assert.equal(parseComposerDirective('Just normal roleplay prose.'), null);
+    });
+
+    it('scribe.ts mergeScars deduplicates near-duplicate micro-gestures and caps physical_scars to <= 6', () => {
+        const merged = mergeScars(
+            [
+                "Nova's arrhythmia skipping audibly in her own ears",
+                "Nova's burned finger pressed harder against the rail",
+                "Celestia's suit flickering dim blue",
+            ],
+            [
+                "Nova's arrhythmia skipping again, loud in her own ears",
+                "Nova's arrhythmia skipping loud from current surge",
+                "Nova's arrhythmia stutters unsynced, loud and alone in her ears",
+                "Nova's burned finger dragging across the console",
+                "Nova's burned finger throbs",
+                "Celestia's suit flickering cold white",
+                "Tom's torn jacket sleeve",
+                "Cracked podium microphone",
+                "Shattered side glass panel",
+                "Scorched floor tile",
+                "Bent security badge",
+            ],
+            [],
+        );
+
+        assert.ok(merged.length <= 6, `Expected <= 6 scars, got ${merged.length}: ${JSON.stringify(merged)}`);
+        const arrhythmiaCount = merged.filter((s) => /arrhythmia/i.test(s)).length;
+        const fingerCount = merged.filter((s) => /burned finger/i.test(s)).length;
+        const suitCount = merged.filter((s) => /suit flickering/i.test(s)).length;
+        assert.ok(arrhythmiaCount <= 1, `Expected <= 1 arrhythmia scar, got ${arrhythmiaCount}`);
+        assert.ok(fingerCount <= 1, `Expected <= 1 burned-finger scar, got ${fingerCount}`);
+        assert.ok(suitCount <= 1, `Expected <= 1 suit-flickering scar, got ${suitCount}`);
+    });
+
+    it('prompt.ts filters banned/duplicate legacy physical_scars and emits clean EN/FR cloud motif-rest cues', () => {
+        const novaLegacyScars = [
+            "Nova's arrhythmia skipping audibly in her own ears",
+            "Nova's arrhythmia skipping again, loud in her own ears",
+            "Nova's arrhythmia skipping loud from current surge",
+            "Nova's arrhythmia stutters unsynced, loud and alone in her ears",
+            "Nova's burned finger pressed harder into her palm",
+            "Nova's burned finger dragging over the tabletop",
+            "Nova's burned finger throbs",
+            "Celestia's suit flickering dimly",
+            "Celestia's suit flickering near the collar",
+            "Celestia's suit flickering under stage lights",
+            "Tom's sprained left ankle",
+            "Cracked press-room window",
+            "Torn podium banner",
+            "Spilled coffee stain on briefing folder",
+            "Scratched holo-lens on camera two",
+        ];
+
+        const slopState = {
+            ...createEmptySlopState(),
+            repeated_ngrams: [
+                { phrase: 'her arrhythmia', count: 5 },
+                { phrase: "*she doesn't", count: 4 },
+                { phrase: 'the journalists', count: 4 },
+                { phrase: 'burned finger', count: 3 },
+                { phrase: "tiger head's", count: 3 },
+            ],
+            micro_tropes: ['suit flickering'],
+            dynamic_bans: [
+                'her arrhythmia',
+                "*she doesn't",
+                'the journalists',
+                'burned finger',
+                'suit flickering',
+                "tiger head's",
+                'suppressed motif',
+                'cobalt hum', // user-added custom ban not in repeated_ngrams
+            ],
+        };
+
+        // 1. Direct helper checks
+        const restMotifs = selectCloudRestMotifs(slopState, ['suppressed motif'], ['Tom', 'Nova', 'Tiger Head']);
+        assert.ok(restMotifs.length >= 2 && restMotifs.length <= 4, `Unexpected restMotifs: ${JSON.stringify(restMotifs)}`);
+        assert.ok(restMotifs.includes('cobalt hum'), 'User-added custom ban should be included');
+        assert.ok(restMotifs.includes('her arrhythmia') || restMotifs.includes('suit flickering'));
+        assert.equal(restMotifs.includes('suppressed motif'), false, 'suppressedBans must be excluded');
+        assert.equal(restMotifs.some((m) => m.includes("doesn't")), false, 'Pronoun contraction fragments must be excluded');
+        assert.equal(restMotifs.some((m) => /journalists/i.test(m)), false, 'Bare article+noun fragments must be excluded');
+        assert.equal(restMotifs.some((m) => /tiger head/i.test(m)), false, 'Actor names must be excluded');
+
+        const cleanedScars = dedupeAndFilterScars(novaLegacyScars, ['her arrhythmia'], true);
+        assert.ok(cleanedScars.length <= 5, `Expected <= 5 scars, got ${cleanedScars.length}`);
+        assert.equal(cleanedScars.some((s) => /arrhythmia/i.test(s)), false, 'Banned motif scars must be omitted');
+
+        // 2. Full renderGmContext EN check
+        const novaSnap = {
+            chat_id: 'nova',
+            seq: 96,
+            digest: 'abc12345',
+            scene: {
+                ...createEmptySceneState(),
+                location: 'Press Auditorium',
+                present_actors: ['Tom', 'Nova', 'Tiger Head'],
+                physical_scars: novaLegacyScars,
+            },
+            entities: createEmptyEntityState(),
+            slop_state: slopState,
+            scene_boundary: false,
+            scribe_model: 'local',
+            updated_at: Date.now(),
+        };
+
+        const gmEn = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true, enableSlopAuditor: true },
+            snapshot: novaSnap,
+            fronts: null,
+            cast: [],
+            bench: [],
+            retrievedBeats: [],
+            latestUserMessage: 'I step up to the mic.',
+            chatLang: 'en',
+            suppressedBans: ['suppressed motif'],
+        });
+
+        assert.ok(gmEn.includes('Overused details to rest for the next few turns (use fresh imagery instead):'));
+        assert.equal(gmEn.includes('suppressed motif'), false);
+        assert.equal(gmEn.includes("*she doesn't"), false);
+        // Physical state line itself must NOT contain the banned arrhythmia echo!
+        const physicalLine = gmEn.split('\n').find((l) => l.includes('Physical state & lasting marks:')) ?? '';
+        assert.equal(/arrhythmia/i.test(physicalLine), false, `Banned arrhythmia leaked into physical scars line: ${physicalLine}`);
+
+        // 3. Full renderGmContext FR check
+        const gmFr = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true, enableSlopAuditor: true },
+            snapshot: novaSnap,
+            fronts: null,
+            cast: [],
+            bench: [],
+            retrievedBeats: [],
+            latestUserMessage: 'Je m’approche du micro.',
+            chatLang: 'fr',
+            suppressedBans: ['suppressed motif'],
+        });
+        assert.ok(gmFr.includes('Détails surexploités à mettre au repos pour les prochains tours (utilise des images neuves) :'));
     });
 });
