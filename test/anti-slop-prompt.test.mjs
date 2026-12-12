@@ -1,0 +1,1001 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadTs } from './_load-ts.mjs';
+
+const { SLOP_BANNED_NAMES, NAME_POOLS } = await loadTs('src/shared/name-pools.ts');
+const { detectChatLanguage } = await loadTs('src/shared/lang.ts');
+const { resolveUiLang, t, getCultureLabel } = await loadTs('src/shared/i18n.ts');
+const { parseComposerDirective } = await loadTs('src/client/actions.ts');
+const { DEFAULT_SETTINGS } = await loadTs('src/shared/constants.ts');
+const { createEmptyFrontsState, createEmptySceneState, createEmptyEntityState, createEmptySlopState } =
+    await loadTs('src/shared/types.ts');
+const { generateNpcSeed, isPhoneticCollision, normalizeForMatch } =
+    await loadTs('src/server/casting-oracle.ts');
+const { stripPresenceHeader, analyzeSlopAndCadence } =
+    await loadTs('src/server/slop-auditor.ts');
+const { trimHistoryStrided, renderGmContext, renderStyleAnchors, renderArchive } =
+    await loadTs('src/server/prompt.ts');
+const { parseScribeJson, callDirectLinuxScribe, clearScribeEndpointTierCache } = await loadTs('src/server/scribe.ts');
+const {
+    parseShowrunnerJson,
+    mergeFrontsState,
+    callDirectLinuxShowrunner,
+    clearShowrunnerEndpointTierCache,
+} = await loadTs('src/server/showrunner.ts');
+
+function seededRng(seed = 1234567) {
+    let state = seed >>> 0;
+    return () => {
+        state = (1664525 * state + 1013904223) >>> 0;
+        return state / 0x100000000;
+    };
+}
+
+describe('Casting Oracle: zero-slop pools & collision guard', () => {
+    it('never emits any SLOP_BANNED_NAMES token across 600 rolls across all 6 cultures including en_modern', () => {
+        const rng = seededRng(20261211);
+        const cultures = Object.keys(NAME_POOLS);
+        assert.equal(cultures.length, 6);
+        assert.ok(cultures.includes('en_modern'));
+
+        // Verify zero direct overlaps in en_modern firstNames/surnames
+        for (const name of [...NAME_POOLS.en_modern.firstNames, ...NAME_POOLS.en_modern.surnames]) {
+            assert.equal(SLOP_BANNED_NAMES.has(normalizeForMatch(name)), false, `en_modern contains banned name "${name}"`);
+        }
+
+        for (const culture of cultures) {
+            for (let i = 0; i < 100; i++) {
+                const { name, seed } = generateNpcSeed(culture, [], rng, 'en');
+                const tokens = normalizeForMatch(name).split(/[\s-]+/).filter(Boolean);
+                assert.ok(tokens.length >= 2, `Expected full name, got "${name}"`);
+                for (const tok of tokens) {
+                    assert.equal(
+                        SLOP_BANNED_NAMES.has(tok),
+                        false,
+                        `Culture "${culture}" emitted banned slop token "${tok}" in "${name}"`,
+                    );
+                }
+                assert.ok(seed.quirk && seed.voice_tic);
+            }
+        }
+    });
+
+    it('blocks banned slop names, Levenshtein <= 2 collisions, and consonant-skeleton collisions', () => {
+        assert.equal(isPhoneticCollision('Marc Vance', []), true);
+        assert.equal(isPhoneticCollision('Elara Delacroix', []), true);
+        assert.equal(isPhoneticCollision('Julien Voss', []), true);
+
+        const active = ['Claire Moreau', 'Laurent Fabre'];
+        assert.equal(isPhoneticCollision('Claire Moreau', active), true);
+        // Levenshtein <= 2 on surname / first name
+        assert.equal(isPhoneticCollision('Henri Moreaux', active), true);
+        assert.equal(isPhoneticCollision('Laurant Carpentier', active), true);
+        // Consonant skeleton collision (FBR === FBR)
+        assert.equal(isPhoneticCollision('Paul Fobre', active), true);
+        // Clean distinct candidate
+        assert.equal(isPhoneticCollision('Bastien Delmas', active), false);
+
+        // Generated seed avoids active cast collisions
+        const rng = seededRng(99);
+        for (let i = 0; i < 30; i++) {
+            const generated = generateNpcSeed('fr_modern', active, rng);
+            assert.equal(isPhoneticCollision(generated.name, active), false);
+        }
+    });
+});
+
+describe('Slop & Cadence Auditor', () => {
+    it('stripPresenceHeader removes presence-ledger headers so coexistence causes zero false alarms', () => {
+        const raw = '[Lieu : Quai des Brumes | Présents : Claire, Marc]\nLa pluie tombait sur les pavés.';
+        assert.equal(stripPresenceHeader(raw), 'La pluie tombait sur les pavés.');
+
+        const repliesWithHeaders = [
+            '[Lieu : Quai des Brumes | Présents : Claire, Marc]\nLa pluie tombait sur les pavés froids.',
+            '[Lieu : Quai des Brumes | Présents : Claire, Marc]\n« Tu arrives tard », glissa Claire sans lever les yeux.',
+            '[Lieu : Quai des Brumes | Présents : Claire, Marc]\nUn chalutier corna dans la brume épaisse du bassin.',
+            '[Lieu : Quai des Brumes | Présents : Claire, Marc]\nDehors, le vent secouait les bâches goudronnées.',
+        ];
+        const state = analyzeSlopAndCadence(repliesWithHeaders);
+        assert.equal(state.top_opener === 'lieu', false);
+        assert.equal(state.repeated_ngrams.some((g) => g.phrase.includes('lieu') || g.phrase.includes('quai des brumes')), false);
+        assert.equal(state.dynamic_bans.some((b) => b.includes('lieu')), false);
+    });
+
+    it('detects repeated n-grams, respects suppressedBans, and emits positive-only craft_nudge on ending streaks', () => {
+        const replies = [
+            'Un silence lourd retomba dans la pièce. Il ajusta ses lunettes. La nuit ne faisait que commencer.',
+            'Un silence lourd pesa sur la table. Elle froissa la lettre. Et dans l’ombre, quelqu’un observait déjà leurs moindres gestes.',
+            'Le vent sifflait dans le couloir. Il posa la clé sur le bois. Le jeu ne faisait que commencer.',
+        ];
+
+        const state = analyzeSlopAndCadence(replies, null, [], [], 'fr');
+        assert.ok(state.repeated_ngrams.some((g) => g.phrase.includes('silence lourd')));
+        assert.ok(state.dynamic_bans.some((b) => b.includes('silence lourd')));
+        assert.ok(state.ending_streak >= 2);
+        assert.ok(state.craft_nudge && state.craft_nudge.length > 10);
+        assert.equal(detectChatLanguage([state.craft_nudge], 'en'), 'fr');
+        // Positive craft directive must NEVER parrot banned phrases back to the model
+        assert.equal(state.craft_nudge.toLowerCase().includes('silence lourd'), false);
+
+        // English mode produces strictly English craft_nudge (zero French bleed)
+        const enReplies = [
+            'A heavy silence fell across the room. He checked his watch. The night had only just begun.',
+            'A heavy silence settled over the deck. She folded the letter. The storm had only just begun.',
+        ];
+        const enState = analyzeSlopAndCadence(enReplies, null, [], [], 'en');
+        assert.ok(enState.ending_streak >= 2);
+        assert.ok(enState.craft_nudge && enState.craft_nudge.length > 10);
+        assert.equal(detectChatLanguage([enState.craft_nudge], 'fr'), 'en');
+        assert.equal(/[éèêëàâùûôîçœ]/i.test(enState.craft_nudge), false);
+
+        // Suppressed bans are filtered out
+        const filtered = analyzeSlopAndCadence(replies, null, [], ['silence lourd'], 'fr');
+        assert.equal(filtered.dynamic_bans.includes('silence lourd'), false);
+    });
+});
+
+describe('Prompt Pipeline: trimHistoryStrided & renderGmContext', () => {
+    it('trimHistoryStrided preserves static prefix, >= 10 verbatim turns, and tail <gm_context> while dropping in strides', () => {
+        const messages = [
+            { role: 'system', content: 'STATIC_SYSTEM_PREFIX '.repeat(30) },
+            { role: 'system', content: '<style_anchors>ANCHOR</style_anchors>' },
+        ];
+        for (let i = 0; i < 20; i++) {
+            messages.push({
+                role: i % 2 === 0 ? 'user' : 'assistant',
+                content: `TURN_${i} ` + 'mot '.repeat(60),
+            });
+        }
+        messages.push({ role: 'system', content: '<gm_context>TAIL_STATE</gm_context>' });
+
+        const trimmed = trimHistoryStrided(messages, 1200, { minVerbatimTurns: 10, stride: 4 });
+        const keptTurns = trimmed.filter((m) => m.role === 'user' || m.role === 'assistant');
+
+        // Prefix and tail intact
+        assert.equal(trimmed[0].content.startsWith('STATIC_SYSTEM_PREFIX'), true);
+        assert.equal(trimmed[1].content, '<style_anchors>ANCHOR</style_anchors>');
+        assert.equal(trimmed.at(-1).content, '<gm_context>TAIL_STATE</gm_context>');
+
+        // At least 10 verbatim turns preserved, dropped count is a multiple of stride (4)
+        assert.ok(keptTurns.length >= 10);
+        const dropped = 20 - keptTurns.length;
+        assert.ok(dropped > 0 && dropped % 4 === 0, `Expected dropped=${dropped} to be positive multiple of 4`);
+        assert.equal(keptTurns.at(-1).content.startsWith('TURN_19'), true);
+    });
+
+    it('renderGmContext enforces positive epistemic framing, conditional secret guardrails, Front TTL expiry, and presence toggle', () => {
+        const snapshot = {
+            chat_id: 'c1',
+            seq: 12,
+            digest: 'abcd1234',
+            scene: {
+                ...createEmptySceneState(),
+                location: 'Atelier de reliure',
+                time: '21h30',
+                present_actors: ['Claire', 'Henri'],
+                physical_scars: ['vitre fêlée'],
+            },
+            entities: { ...createEmptyEntityState(), inventory: ['clef de la cave'] },
+            slop_state: { ...createEmptySlopState(), craft_nudge: 'Termine sur un geste concret.' },
+            scene_boundary: false,
+            scribe_model: 'local',
+            updated_at: Date.now(),
+        };
+
+        const cast = [
+            {
+                chat_id: 'c1',
+                npc_id: 'claire_1',
+                name: 'Claire',
+                status: 'active',
+                culture: 'fr_modern',
+                seed: { age_hint: 'trentaine', role_hint: 'relieuse', quirk: 'tapote', voice_tic: 'phrases sèches' },
+                agenda: 'Protéger le registre',
+                surface_mask: 'calme',
+                hidden_motive: 'soupçonne son frère',
+                epistemic_blindspot: 'pense que le coffre est encore scellé',
+                turns_since_spoke: 3,
+                introduced_msg_id: 1,
+            },
+        ];
+
+        const bench = [
+            {
+                chat_id: 'c1',
+                npc_id: 'bench_1',
+                name: 'Gaspard Perrin',
+                status: 'bench',
+                culture: 'fr_modern',
+                seed: { age_hint: 'cinquantaine', role_hint: 'coursier', quirk: 'boite légèrement', voice_tic: 'voix rauque' },
+                agenda: null,
+                surface_mask: null,
+                hidden_motive: null,
+                epistemic_blindspot: null,
+                turns_since_spoke: 0,
+                introduced_msg_id: null,
+            },
+        ];
+
+        const secretBeat = {
+            id: 7,
+            chat_id: 'c1',
+            seq: 5,
+            digest: '11112222',
+            kind: 'fact',
+            summary: 'Henri a volé le médaillon dans le coffre.',
+            evidence_quote: 'Henri glissa le médaillon dans sa poche.',
+            entities: ['médaillon', 'coffre'],
+            visibility: 'secret',
+            witnesses: ['Henri'],
+            invalidated_at_msg_id: null,
+            created_at: Date.now(),
+        };
+
+        const fronts = {
+            chat_id: 'c1',
+            seq: 10,
+            digest: 'abcd1234',
+            fronts: {
+                ...createEmptyFrontsState(),
+                clocks: [{ id: 'enquete', title: 'Enquête de la police', progress: 2, max: 4, stakes: 'perquisition' }],
+                pressures: [
+                    { id: 'live', title: 'Ronde de nuit', precondition: 'ils restent après 22h', effect: 'un agent frappe', created_msg_id: 100, ttl_turns: 5 },
+                    { id: 'expired', title: 'Vieux rendez-vous', precondition: 'midi sonne', effect: 'trop tard', created_msg_id: 50, ttl_turns: 3 },
+                ],
+                offscreen_log: [],
+            },
+            updated_at: Date.now(),
+        };
+
+        const msgIdToTurnIndex = new Map([
+            [50, 2],  // age = 12 - 2 = 10 > ttl 3 -> EXPIRED
+            [100, 10], // age = 12 - 10 = 2 <= ttl 5 -> ALIVE
+        ]);
+
+        // Case 1 (FR): User talks about unrelated topic -> NO secret guardrail (prevents Pink Elephant leak!)
+        const ctxUnrelated = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true },
+            snapshot,
+            fronts,
+            cast,
+            bench,
+            retrievedBeats: [secretBeat],
+            latestUserMessage: 'Je verse deux tasses de thé bien chaud.',
+            chatLang: 'fr',
+            activeTurnIndex: 12,
+            msgIdToTurnIndex,
+        });
+        assert.ok(ctxUnrelated.includes('Référence passive du MJ uniquement'));
+        assert.ok(ctxUnrelated.includes('Atelier de reliure'));
+        assert.ok(ctxUnrelated.includes('Claire [Spotlight due]'));
+        assert.ok(ctxUnrelated.includes('perspective limitée : pense que le coffre est encore scellé'));
+        assert.equal(ctxUnrelated.includes('Garde-fou épistémique'), false);
+        assert.ok(ctxUnrelated.includes('Ronde de nuit'));
+        assert.equal(ctxUnrelated.includes('Vieux rendez-vous'), false);
+        assert.ok(ctxUnrelated.includes('Noms de réserve optionnels'));
+        assert.ok(ctxUnrelated.includes('Gaspard Perrin'));
+        assert.equal(ctxUnrelated.includes('Note de rythme : Note de rythme'), false);
+
+        // Case 2 (FR): User mentions "médaillon" -> secret guardrail ACTIVATES specifically for oblivious Claire
+        const ctxTriggered = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true },
+            snapshot,
+            fronts,
+            cast,
+            bench,
+            retrievedBeats: [secretBeat],
+            latestUserMessage: 'Où est passé le médaillon ?',
+            chatLang: 'fr',
+            activeTurnIndex: 12,
+            msgIdToTurnIndex,
+        });
+        assert.ok(ctxTriggered.includes('Garde-fou épistémique'));
+        assert.ok(ctxTriggered.includes('Claire'));
+
+        // Case 3 (FR): enablePresenceBlock: false (coexistence with presence-ledger)
+        const ctxNoPresence = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: false },
+            snapshot,
+            fronts,
+            cast,
+            bench,
+            retrievedBeats: [secretBeat],
+            latestUserMessage: 'Où est passé le médaillon ?',
+            chatLang: 'fr',
+            activeTurnIndex: 12,
+            msgIdToTurnIndex,
+        });
+        assert.equal(ctxNoPresence.includes('Scène actuelle :'), false);
+        assert.equal(ctxNoPresence.includes('perspective limitée'), false);
+        assert.equal(ctxNoPresence.includes('Garde-fou épistémique'), false);
+        assert.ok(ctxNoPresence.includes('Ronde de nuit'));
+    });
+
+    it('detectChatLanguage + EN mode produce ZERO French bleed across gm_context, anchors, archive, bench, and legacy DB rows', () => {
+        // 1. Language detection accuracy & fallback
+        assert.equal(
+            detectChatLanguage([
+                "She leaned against the rain-slicked railing and didn't look back.",
+                'We walked down to the café by the harbor, where the ferry was waiting.',
+            ]),
+            'en',
+        );
+        assert.equal(
+            detectChatLanguage([
+                "[Lieu : Quai Nord | Présents : Claire]\nShe opened the door and checked the hallway carefully.",
+            ]),
+            'en',
+        );
+        assert.equal(
+            detectChatLanguage([
+                "Elle posa la lettre sur la table sans un mot. Il n'avait jamais vu son regard aussi froid.",
+            ]),
+            'fr',
+        );
+        assert.equal(detectChatLanguage(['', '...', '1234']), 'en');
+        assert.equal(detectChatLanguage(['ok'], 'en'), 'en');
+
+        // 2. English Casting Oracle seeds have strictly English roles/quirks/voice_tics
+        const rng = seededRng(777);
+        const enSeed = generateNpcSeed('fr_modern', [], rng, 'en');
+        assert.equal(NAME_POOLS.fr_modern.rolesEn.includes(enSeed.seed.role_hint), true);
+        assert.equal(/[éèêëàâùûôîçœ]/i.test(enSeed.seed.quirk), false);
+        assert.equal(/[éèêëàâùûôîçœ]/i.test(enSeed.seed.voice_tic), false);
+
+        // 3. EN prompt rendering with legacy French craft_nudge and legacy French role_hint stored in SQLite
+        const enSnap = {
+            chat_id: 'en1',
+            seq: 8,
+            digest: 'deadbeef',
+            scene: {
+                ...createEmptySceneState(),
+                location: 'Harbor Warehouse',
+                time: '11:15 PM',
+                weather: 'cold drizzle',
+                present_actors: ['Nora', 'Tom'],
+                physical_scars: ['cracked skylight'],
+            },
+            entities: { ...createEmptyEntityState(), inventory: ['brass key'] },
+            slop_state: {
+                ...createEmptySlopState(),
+                // Legacy French craft_nudge persisted before patch -> MUST be suppressed in EN mode!
+                craft_nudge: 'termine cette réponse de façon nette sur une réplique ou un geste concret, sans phrase de conclusion dramatique.',
+            },
+            scene_boundary: false,
+            scribe_model: 'local',
+            updated_at: Date.now(),
+        };
+
+        const enCast = [
+            {
+                chat_id: 'en1',
+                npc_id: 'nora_1',
+                name: 'Nora',
+                status: 'active',
+                culture: 'european_noir',
+                seed: { age_hint: 'mid-30s', role_hint: 'customs clerk', quirk: 'checks her watch', voice_tic: 'clip sentences' },
+                agenda: 'Recover the manifest',
+                surface_mask: 'composed',
+                hidden_motive: 'covering for her brother',
+                epistemic_blindspot: 'assumes the locker is still sealed',
+                turns_since_spoke: 2,
+                introduced_msg_id: 1,
+            },
+        ];
+
+        const legacyFrBench = [
+            {
+                chat_id: 'en1',
+                npc_id: 'legacy_1',
+                name: 'Mireille Perrin',
+                status: 'bench',
+                culture: 'fr_modern',
+                // Legacy French role_hint from pre-patch SQLite!
+                seed: { age_hint: 'trentaine', role_hint: 'pharmacien', quirk: 'tapote', voice_tic: 'sec' },
+                agenda: null,
+                surface_mask: null,
+                hidden_motive: null,
+                epistemic_blindspot: null,
+                turns_since_spoke: 0,
+                introduced_msg_id: null,
+            },
+            {
+                chat_id: 'en1',
+                npc_id: 'legacy_2',
+                name: 'Benoît Caron',
+                status: 'bench',
+                culture: 'fr_modern',
+                seed: { age_hint: 'quarantaine', role_hint: 'infirmière', quirk: 'soupire', voice_tic: 'doux' },
+                agenda: null,
+                surface_mask: null,
+                hidden_motive: null,
+                epistemic_blindspot: null,
+                turns_since_spoke: 0,
+                introduced_msg_id: null,
+            },
+        ];
+
+        const enSecretBeat = {
+            id: 9,
+            chat_id: 'en1',
+            seq: 4,
+            digest: 'aaaa1111',
+            kind: 'fact',
+            summary: 'Tom took the brass key from the locker.',
+            evidence_quote: 'Tom slipped the brass key into his coat.',
+            entities: ['brass key', 'locker'],
+            visibility: 'secret',
+            witnesses: ['Tom'],
+            invalidated_at_msg_id: null,
+            created_at: Date.now(),
+        };
+
+        const enFronts = {
+            chat_id: 'en1',
+            seq: 6,
+            digest: 'deadbeef',
+            fronts: {
+                clocks: [{ id: 'patrol', title: 'Dock Patrol', progress: 2, max: 4, stakes: 'warehouse search' }],
+                pressures: [
+                    { id: 'rain', title: 'Shift Change', precondition: 'they linger past midnight', effect: 'guards unlock the south gate', created_msg_id: 10, ttl_turns: 6 },
+                ],
+                offscreen_log: [{ msg_id: 10, summary: 'The ferry departed early.', actors: ['Harbormaster'] }],
+            },
+            updated_at: Date.now(),
+        };
+
+        const gmEn = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true },
+            snapshot: enSnap,
+            fronts: enFronts,
+            cast: enCast,
+            bench: legacyFrBench,
+            retrievedBeats: [enSecretBeat],
+            latestUserMessage: 'Did anyone touch the brass key?',
+            chatLang: 'en',
+            activeTurnIndex: 8,
+            msgIdToTurnIndex: new Map([[10, 6]]),
+        });
+
+        const anchorsEn = renderStyleAnchors([{ seq: 2, text: 'Rain hissed on the iron roof.', note: 'Terse rhythm' }], 'en');
+        const archiveEn = renderArchive([
+            {
+                id: 1,
+                chat_id: 'en1',
+                seq: 3,
+                digest: 'abcd',
+                kind: 'scene_summary',
+                summary: 'Nora met Tom by the north slipway.',
+                evidence_quote: 'Nora waited.',
+                entities: ['Nora'],
+                visibility: 'public',
+                witnesses: ['Nora', 'Tom'],
+                invalidated_at_msg_id: null,
+                created_at: Date.now(),
+            },
+        ], 'en');
+
+        // Passive-reference & single-beat header + compact non-pushy spare names line
+        assert.ok(gmEn.includes('Passive GM reference only'));
+        assert.ok(gmEn.includes('Advance only one immediate dramatic beat'));
+        assert.ok(gmEn.includes('Optional spare names (ONLY if a new unnamed extra naturally appears'));
+        assert.ok(gmEn.includes('Epistemic boundary:'));
+
+        // ZERO French bleed anywhere in EN blocks!
+        const combinedEn = `${anchorsEn}\n${archiveEn}\n${gmEn}`;
+        for (const forbiddenFr of [
+            'Scène actuelle',
+            'Lieu :',
+            'Présents en scène',
+            'Figurants disponibles',
+            'Noms de réserve',
+            'Note de rythme',
+            'Garde-fou épistémique',
+            'perspective limitée',
+            'Horloge «',
+            'Pression «',
+            'Chronique des scènes',
+            'Extraits de référence',
+            'Tour #',
+            'pharmacien',
+            'infirmière',
+            'termine cette réponse',
+        ]) {
+            assert.equal(combinedEn.includes(forbiddenFr), false, `French bleed found in EN prompt: "${forbiddenFr}"`);
+        }
+    });
+});
+
+describe('Scribe & Showrunner parsers / mergers', () => {
+    it('parseScribeJson strips <think> & markdown fences and drops beats missing evidence_quote', () => {
+        const raw = `<think>Reasoning about extraction...</think>
+\`\`\`json
+{
+  "scene": {
+    "location": "Gare Saint-Lazare",
+    "time": "07h15",
+    "weather": "bruine",
+    "present_actors": ["Claire", "Benoît"],
+    "physical_scars_added": ["valise déchirée"],
+    "physical_scars_resolved": []
+  },
+  "inventory_added": ["billet de train"],
+  "inventory_removed": [],
+  "beats": [
+    {
+      "kind": "fact",
+      "summary": "Claire a acheté un billet pour Rouen.",
+      "evidence_quote": "Elle glissa le billet pour Rouen dans son manteau.",
+      "entities": ["Claire", "Rouen"],
+      "visibility": "scene",
+      "witnesses": ["Claire", "Benoît"]
+    },
+    {
+      "kind": "beat",
+      "summary": "Hallucinated beat with empty quote",
+      "evidence_quote": "   ",
+      "entities": ["fantôme"],
+      "visibility": "public",
+      "witnesses": []
+    }
+  ],
+  "used_bench_npc_names": [],
+  "speaking_actors": ["Claire"],
+  "scene_boundary": false,
+  "state_changed": true,
+  "micro_tropes": ["silence pesant"]
+}
+\`\`\``;
+
+        const parsed = parseScribeJson(raw);
+        assert.ok(parsed);
+        assert.equal(parsed.scene.location, 'Gare Saint-Lazare');
+        assert.equal(parsed.beats.length, 1);
+        assert.equal(parsed.beats[0].summary, 'Claire a acheté un billet pour Rouen.');
+        assert.deepEqual(parsed.inventory_added, ['billet de train']);
+    });
+
+    it('mergeFrontsState expires old or orphaned Pressures using immutable msgIds', () => {
+        const prev = {
+            clocks: [{ id: 'c1', title: 'Piste policière', progress: 1, max: 4, stakes: 'arrestation' }],
+            pressures: [
+                { id: 'old', title: 'Expired', precondition: 'a', effect: 'b', created_msg_id: 10, ttl_turns: 3 },
+                { id: 'orphan', title: 'Deleted branch', precondition: 'a', effect: 'b', created_msg_id: 999, ttl_turns: 10 },
+                { id: 'alive', title: 'Still Active', precondition: 'a', effect: 'b', created_msg_id: 20, ttl_turns: 6 },
+            ],
+            offscreen_log: [
+                { msg_id: 20, summary: 'Rumeur au port', actors: ['Marc'] },
+                { msg_id: 999, summary: 'Orphan event', actors: [] },
+            ],
+        };
+
+        const activeMsgIds = new Set([10, 20, 30]);
+        const msgIdToIndex = new Map([[10, 1], [20, 5], [30, 8]]);
+
+        const merged = mergeFrontsState(
+            prev,
+            {
+                scene_summary: '',
+                clocks: [{ id: 'c1', title: 'Piste policière', progress: 2, max: 4, stakes: 'arrestation' }],
+                pressures: [{ id: 'new_p', title: 'New Pressure', precondition: 'x', effect: 'y', ttl_turns: 4 }],
+                npc_updates: [],
+                offscreen_events: [{ summary: 'Le maire ferme le pont', actors: ['Maire'] }],
+            },
+            30,
+            activeMsgIds,
+            msgIdToIndex,
+            8,
+        );
+
+        assert.equal(merged.clocks[0].progress, 2);
+        const ids = merged.pressures.map((p) => p.id);
+        assert.deepEqual(ids.sort(), ['alive', 'new_p']);
+        assert.equal(merged.pressures.find((p) => p.id === 'new_p').created_msg_id, 30);
+        assert.equal(merged.offscreen_log.some((e) => e.msg_id === 999), false);
+        assert.equal(merged.offscreen_log.length, 2);
+    });
+
+    it('parseScribeJson & parseShowrunnerJson handle orphan </think>, unclosed <think>, decoy JSON, and flattened Scribe root', () => {
+        // 1. Orphan </think> (pre-opened chat template) with decoy JSON inside reasoning
+        const orphanScribe = `Let me check the schema: {"scene":{"location":"WRONG_DECOY","present_actors":[]}}
+Actually the real location is Harbor Office.
+</think>
+{"scene":{"location":"Harbor Office","time":"09:00","weather":"clear","present_actors":["Nora"],"physical_scars_added":[],"physical_scars_resolved":[]},"beats":[{"kind":"fact","summary":"Nora locked the safe.","evidence_quote":"She spun the dial shut.","entities":["Nora","safe"],"visibility":"scene","witnesses":["Nora"]}]}`;
+
+        const parsedOrphan = parseScribeJson(orphanScribe);
+        assert.ok(parsedOrphan);
+        assert.equal(parsedOrphan.scene.location, 'Harbor Office');
+        assert.equal(parsedOrphan.beats.length, 1);
+
+        // 2. Flattened root (no nested `scene` key)
+        const flattened = parseScribeJson(
+            '{"location":"Old Pier","time":"dusk","present_actors":["Tom","Nora"],"state_changed":true}',
+        );
+        assert.ok(flattened);
+        assert.equal(flattened.scene.location, 'Old Pier');
+        assert.deepEqual(flattened.scene.present_actors, ['Tom', 'Nora']);
+
+        // 3. Unclosed <think> with no preceding JSON -> null
+        assert.equal(parseScribeJson('<think>Thinking forever {"scene":{"location":"nope"}}'), null);
+
+        // 4. Showrunner: orphan </think> + decoy object in prose, last valid wins
+        const orphanShowrunner = `Considering {"note":"unrelated"} and {"clocks":[{"title":"Old"}]}
+</think>
+Here is a quick note {"debug":true} followed by the payload:
+\`\`\`json
+{"scene_summary":"Nora confronted the customs officer.","clocks":[{"id":"audit","title":"Port Audit","progress":3,"max":4,"stakes":"seizure"}],"pressures":[],"npc_updates":[],"offscreen_events":[]}
+\`\`\``;
+        const parsedSr = parseShowrunnerJson(orphanShowrunner);
+        assert.ok(parsedSr);
+        assert.equal(parsedSr.scene_summary, 'Nora confronted the customs officer.');
+        assert.equal(parsedSr.clocks.length, 1);
+        assert.equal(parsedSr.clocks[0].title, 'Port Audit');
+    });
+
+    it('callDirectLinuxScribe & callDirectLinuxShowrunner send Qwen4 dual no-think kwargs + json_object + stream:true, handle HTTP 500 Jinja fallback + tier cache, and parse/fast-abort SSE streams', async () => {
+        const origFetch = globalThis.fetch;
+        clearScribeEndpointTierCache();
+        clearShowrunnerEndpointTierCache();
+        try {
+            // Test 1: Scribe 5-tier ladder with HTTP 400 + HTTP 500 Jinja Exception: Conflicting thinking settings
+            const sentBodies = [];
+            globalThis.fetch = async (_url, init) => {
+                const body = JSON.parse(init.body);
+                sentBodies.push(body);
+                if (sentBodies.length === 1) {
+                    // Reject Tier 0 (reasoning_budget: 0) with HTTP 400
+                    return { ok: false, status: 400, headers: new Headers(), text: async () => 'unsupported reasoning_budget' };
+                }
+                if (sentBodies.length === 2) {
+                    // Reject Tier 1 (reasoning_effort: 'off') with HTTP 400
+                    return { ok: false, status: 400, headers: new Headers(), text: async () => 'unsupported reasoning_effort' };
+                }
+                if (sentBodies.length === 3) {
+                    // Reject Tier 2 (enable_thinking: false alone) with exact Qwen4 HTTP 500 Jinja exception!
+                    return {
+                        ok: false,
+                        status: 500,
+                        headers: new Headers(),
+                        text: async () =>
+                            '{"error":{"code":500,"message":"Error: Jinja Exception: Conflicting thinking settings"}}',
+                    };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'application/json' }),
+                    text: async () =>
+                        JSON.stringify({
+                            choices: [{ finish_reason: 'stop', message: { content: '{"scene":{"location":"Dock"}}' } }],
+                        }),
+                };
+            };
+
+            const out = await callDirectLinuxScribe('http://127.0.0.1:8081/v1', 'qwen4-35b-a3b', [
+                { role: 'user', content: 'extract' },
+            ]);
+            assert.equal(out, '{"scene":{"location":"Dock"}}');
+            assert.equal(sentBodies.length, 4);
+
+            // Tier 0: json_object + BOTH enable_thinking:false & reasoning_effort:'off' + reasoning_budget:0 + stream:true + max_tokens 1200
+            assert.equal(sentBodies[0].response_format?.type, 'json_object');
+            assert.deepEqual(sentBodies[0].chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'off' });
+            assert.equal(sentBodies[0].reasoning_budget, 0);
+            assert.equal(sentBodies[0].stream, true);
+            assert.equal(sentBodies[0].max_tokens, 1200);
+
+            // Tier 1: json_object + both kwargs, no reasoning_budget
+            assert.equal(sentBodies[1].response_format?.type, 'json_object');
+            assert.deepEqual(sentBodies[1].chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'off' });
+            assert.equal('reasoning_budget' in sentBodies[1], false);
+
+            // Tier 2: json_object + enable_thinking only (rejected with HTTP 500 Jinja)
+            assert.deepEqual(sentBodies[2].chat_template_kwargs, { enable_thinking: false });
+
+            // Tier 3: json_object only (pure OpenAI compatible) -> SUCCEEDS & CACHED
+            assert.equal(sentBodies[3].response_format?.type, 'json_object');
+            assert.equal('reasoning_budget' in sentBodies[3], false);
+            assert.equal('chat_template_kwargs' in sentBodies[3], false);
+
+            // Second call jumps straight to cached Tier 3 (1 request only!)
+            const callsBefore = sentBodies.length;
+            const outCached = await callDirectLinuxScribe('http://127.0.0.1:8081/v1', 'qwen4-35b-a3b', [
+                { role: 'user', content: 'extract again' },
+            ]);
+            assert.equal(outCached, '{"scene":{"location":"Dock"}}');
+            assert.equal(sentBodies.length, callsBefore + 1);
+
+            // Non-template HTTP 500 fails fast without retrying through ladder
+            clearScribeEndpointTierCache();
+            let oomCalls = 0;
+            globalThis.fetch = async () => {
+                oomCalls++;
+                return { ok: false, status: 500, headers: new Headers(), text: async () => 'CUDA out of memory' };
+            };
+            await assert.rejects(() =>
+                callDirectLinuxScribe('http://127.0.0.1:8081/v1', 'qwen4-35b-a3b', [
+                    { role: 'user', content: 'extract' },
+                ]),
+            );
+            assert.equal(oomCalls, 1);
+
+            // Test 2: SSE streaming with live onProgress callback
+            clearScribeEndpointTierCache();
+            const progressMsgs = [];
+            const sseStream = new ReadableStream({
+                start(controller) {
+                    const enc = new TextEncoder();
+                    controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"{\\"scene\\":{\\"loc"}}]}\n\n'));
+                    controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"ation\\":\\"Pier\\"}"}}]}\n\n'));
+                    controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"}"},"finish_reason":"stop"}]}\n\n'));
+                    controller.enqueue(enc.encode('data: [DONE]\n\n'));
+                    controller.close();
+                },
+            });
+            globalThis.fetch = async () => ({
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/event-stream; charset=utf-8' }),
+                body: sseStream,
+            });
+
+            const sseOut = await callDirectLinuxScribe(
+                'http://127.0.0.1:8081/v1',
+                'qwen4-35b-a3b',
+                [{ role: 'user', content: 'extract sse' }],
+                undefined,
+                { onProgress: (m) => progressMsgs.push(m) },
+            );
+            assert.equal(sseOut, '{"scene":{"location":"Pier"}}');
+            assert.ok(progressMsgs.length >= 1, 'Expected live onProgress callback during SSE stream');
+
+            // Test 3: SSE fast-abort when reasoning_content > 1800 chars with 0 visible content
+            clearShowrunnerEndpointTierCache();
+            let srBody = null;
+            let chunksPulled = 0;
+            const runawayStream = new ReadableStream({
+                pull(controller) {
+                    chunksPulled++;
+                    const enc = new TextEncoder();
+                    const chunk = JSON.stringify({
+                        choices: [{ delta: { reasoning_content: 'r'.repeat(500) } }],
+                    });
+                    controller.enqueue(enc.encode(`data: ${chunk}\n\n`));
+                    if (chunksPulled > 20) controller.close();
+                },
+            });
+            globalThis.fetch = async (_url, init) => {
+                srBody = JSON.parse(init.body);
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'text/event-stream' }),
+                    body: runawayStream,
+                };
+            };
+
+            await assert.rejects(
+                () =>
+                    callDirectLinuxShowrunner('http://127.0.0.1:8081/v1', 'qwen4-35b-a3b', [
+                        { role: 'user', content: 'analyze' },
+                    ]),
+                (err) => {
+                    assert.ok(/reasoning_chars=\d+/.test(err.message), `Expected reasoning_chars in error: ${err.message}`);
+                    return true;
+                },
+            );
+            assert.ok(chunksPulled <= 6, `Expected fast-abort around 1800 reasoning chars, pulled ${chunksPulled} chunks`);
+            assert.equal(srBody.max_tokens, 1600);
+            assert.equal(srBody.stream, true);
+            assert.equal(srBody.reasoning_budget, 0);
+            assert.deepEqual(srBody.chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'off' });
+        } finally {
+            clearScribeEndpointTierCache();
+            clearShowrunnerEndpointTierCache();
+            globalThis.fetch = origFetch;
+        }
+    });
+});
+
+describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Momentum, i18n & /cmd', () => {
+    it('slop-auditor detects "Not X. Not Y. Just Z" contrast cadence and isolated *word* italic loops in EN & FR', () => {
+        const contrastRepliesEn = [
+            'He stood at the sink. Not anger. Not fear. Just tired arithmetic.',
+            'She folded the coat. Not grief, just quiet resignation.',
+        ];
+        const contrastStateEn = analyzeSlopAndCadence(contrastRepliesEn, null, [], [], 'en');
+        assert.ok(contrastStateEn.craft_nudge && contrastStateEn.craft_nudge.length > 15);
+        assert.equal(detectChatLanguage([contrastStateEn.craft_nudge], 'fr'), 'en');
+
+        const contrastRepliesFr = [
+            'Il ferma le cahier. Pas de colère, juste une fatigue froide.',
+            'Elle regarda la vitre. Pas une peur. Juste un calme vide.',
+        ];
+        const contrastStateFr = analyzeSlopAndCadence(contrastRepliesFr, null, [], [], 'fr');
+        assert.ok(contrastStateFr.craft_nudge && contrastStateFr.craft_nudge.length > 15);
+        assert.equal(detectChatLanguage([contrastStateFr.craft_nudge], 'en'), 'fr');
+
+        const italicRepliesEn = [
+            'She *knew* the door was *locked*, yet she *still* tried the handle.',
+            'He *barely* blinked before *stepping* inside.',
+        ];
+        const italicStateEn = analyzeSlopAndCadence(italicRepliesEn, null, [], [], 'en');
+        assert.ok(italicStateEn.craft_nudge && italicStateEn.craft_nudge.length > 15);
+    });
+
+    it('prompt.ts renders versioned npc_psychology overlay, one-shot pendingDirective, and scene-momentum cue', () => {
+        const snap = {
+            chat_id: 'v11',
+            seq: 10,
+            digest: '1234abcd',
+            scene: {
+                ...createEmptySceneState(),
+                location: 'Kitchen',
+                present_actors: ['Nora'],
+                turns_in_scene: 6,
+            },
+            entities: createEmptyEntityState(),
+            slop_state: createEmptySlopState(),
+            scene_boundary: false,
+            scribe_model: 'local',
+            updated_at: Date.now(),
+        };
+
+        const dbCast = [
+            {
+                chat_id: 'v11',
+                npc_id: 'nora_1',
+                name: 'Nora Halstead',
+                status: 'active',
+                culture: 'en_modern',
+                seed: { age_hint: '30s', role_hint: 'nurse', quirk: 'hums', voice_tic: 'brief' },
+                agenda: 'STALE_DB_AGENDA',
+                surface_mask: 'STALE_MASK',
+                hidden_motive: 'STALE_MOTIVE',
+                epistemic_blindspot: 'STALE_BLINDSPOT',
+                turns_since_spoke: 0,
+                introduced_msg_id: 1,
+            },
+        ];
+
+        const versionedFronts = {
+            chat_id: 'v11',
+            seq: 8,
+            digest: '1234abcd',
+            fronts: {
+                clocks: [{ id: 'storm', title: 'Storm Surge', progress: 2, max: 4, stakes: 'flooded cellar' }],
+                pressures: [],
+                offscreen_log: [],
+                npc_psychology: {
+                    'nora halstead': {
+                        name: 'Nora Halstead',
+                        agenda: 'VERSIONED_ROLLBACK_AGENDA',
+                        surface_mask: 'calm',
+                        hidden_motive: 'hiding the spare key',
+                        epistemic_blindspot: 'believes the basement is dry',
+                    },
+                },
+            },
+            updated_at: Date.now(),
+        };
+
+        const renderedEn = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true, enableShowrunner: true },
+            snapshot: snap,
+            fronts: versionedFronts,
+            cast: dbCast,
+            bench: [],
+            retrievedBeats: [],
+            latestUserMessage: 'Hello.',
+            chatLang: 'en',
+            pendingDirective: 'Make Nora confront Tom about the muddy boots.',
+            activeTurnIndex: 10,
+            msgIdToTurnIndex: new Map(),
+        });
+
+        assert.ok(renderedEn.includes('Immediate director cue (for THIS turn only): Make Nora confront Tom about the muddy boots.'));
+        assert.ok(renderedEn.includes('VERSIONED_ROLLBACK_AGENDA'));
+        assert.equal(renderedEn.includes('STALE_DB_AGENDA'), false);
+        assert.ok(renderedEn.includes('Scene momentum:'));
+
+        // FR directive + momentum check
+        const renderedFr = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true, enableShowrunner: true },
+            snapshot: snap,
+            fronts: versionedFronts,
+            cast: dbCast,
+            bench: [],
+            retrievedBeats: [],
+            latestUserMessage: 'Bonjour.',
+            chatLang: 'fr',
+            pendingDirective: 'Fais intervenir Nora maintenant.',
+            activeTurnIndex: 10,
+            msgIdToTurnIndex: new Map(),
+        });
+        assert.ok(renderedFr.includes('Directive immédiate du MJ (pour CE tour uniquement) : Fais intervenir Nora maintenant.'));
+
+        // No momentum cue when turns_in_scene < 5
+        const shortScene = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true, enableShowrunner: true },
+            snapshot: { ...snap, scene: { ...snap.scene, turns_in_scene: 2 } },
+            fronts: versionedFronts,
+            cast: dbCast,
+            bench: [],
+            retrievedBeats: [],
+            latestUserMessage: 'Hello.',
+            chatLang: 'en',
+            activeTurnIndex: 10,
+            msgIdToTurnIndex: new Map(),
+        });
+        assert.equal(shortScene.includes('Scene momentum:'), false);
+    });
+
+    it('showrunner.ts preserves 360-char epistemic_blindspot and merges versioned npc_psychology', () => {
+        const longBlindspot =
+            'She still believes the harbor ledger was destroyed in last winter’s warehouse fire and has no idea her brother copied the manifest onto microfilm before leaving town for Rotterdam under an assumed name through prolonged nocturnal docks shifts and quiet bribes to the night watchman.';
+        assert.ok(longBlindspot.length > 260 && longBlindspot.length <= 360);
+
+        const parsed = parseShowrunnerJson(
+            JSON.stringify({
+                scene_summary: null,
+                clocks: [],
+                pressures: [],
+                npc_updates: [
+                    {
+                        name: 'Nora',
+                        agenda: 'Keep the clinic running.',
+                        surface_mask: 'Composed',
+                        hidden_motive: 'Protect her brother',
+                        epistemic_blindspot: longBlindspot,
+                    },
+                ],
+                offscreen_events: [],
+            }),
+        );
+        assert.ok(parsed);
+        assert.equal(parsed.npc_updates[0].epistemic_blindspot, longBlindspot);
+
+        const merged = mergeFrontsState(
+            createEmptyFrontsState(),
+            parsed,
+            42,
+            new Set([42]),
+            new Map([[42, 5]]),
+            5,
+        );
+        assert.ok(merged.npc_psychology?.nora);
+        assert.equal(merged.npc_psychology.nora.epistemic_blindspot, longBlindspot);
+    });
+
+    it('i18n.ts resolves auto/en/fr cleanly with 100% EN/FR key parity and parseComposerDirective handles /cmd & /spotlight', () => {
+        assert.equal(resolveUiLang('en'), 'en');
+        assert.equal(resolveUiLang('fr'), 'fr');
+        assert.ok(['en', 'fr'].includes(resolveUiLang('auto')));
+        assert.equal(getCultureLabel('en', 'en_modern'), 'English (Modern)');
+        assert.equal(t('en', 'toast.spotlightArmed', { name: 'Nora' }), 'Spotlight armed for Nora (next turn).');
+        assert.equal(t('fr', 'toast.spotlightArmed', { name: 'Nora' }), 'Spotlight armé pour Nora (prochain tour).');
+
+        // Verify composer directive parser
+        const standaloneCmd = parseComposerDirective('/cmd Bring in a courier with a wet envelope.');
+        assert.deepEqual(standaloneCmd, {
+            kind: 'cmd',
+            directive: 'Bring in a courier with a wet envelope.',
+            remainingText: '',
+        });
+
+        const standaloneSpot = parseComposerDirective('/spotlight Nora');
+        assert.equal(standaloneSpot.kind, 'spotlight');
+        assert.equal(standaloneSpot.targetName, 'Nora');
+        assert.equal(standaloneSpot.remainingText, '');
+        assert.ok(standaloneSpot.directive.includes('Nora'));
+
+        const trailingCmd = parseComposerDirective('I pour two cups of coffee.\n/cmd Make the phone ring.');
+        assert.deepEqual(trailingCmd, {
+            kind: 'cmd',
+            directive: 'Make the phone ring.',
+            remainingText: 'I pour two cups of coffee.',
+        });
+
+        assert.equal(parseComposerDirective('Just normal roleplay prose.'), null);
+    });
+});

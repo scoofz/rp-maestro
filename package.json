@@ -1,0 +1,19 @@
+{
+  "name": "rp-maestro",
+  "version": "1.1.0",
+  "description": "Native Project Sigma extension: Dual-LLM hybrid RP engine (NanoGPT + local Linux fallback), versioned memory, Casting Oracle, and Anti-Slop suite.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "install:sigma": "node scripts/install.mjs",
+    "lint:sigma": "node '/Volumes/SSD4/Work/Silly Tavern/ProjectSigma/tools/extension-kit/lint.mjs' dist",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
