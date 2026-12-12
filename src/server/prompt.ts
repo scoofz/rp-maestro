@@ -5,12 +5,12 @@ import type {
     ServerContext,
 } from 'sigma-extensions';
 import {
+    CAST_BENCH_SIZE,
     HISTORY_TRIM_STRIDE,
     MAX_GOLDEN_TURNS,
     MIN_VERBATIM_TURNS,
 } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
-import { NAME_POOLS } from '../shared/name-pools.ts';
 import { STOPWORDS } from '../shared/slop-lists.ts';
 import type {
     BeatRow,
@@ -58,24 +58,9 @@ const MAX_RETRIEVED_BEATS = 6;
 const LANG_DETECT_WINDOW = 8;
 
 const PASSIVE_HEADER_EN =
-    'Passive GM reference only — do NOT recite it or try to use every item. Advance only one immediate dramatic beat, match the typical length of recent replies, and hand back to the user.';
+    'Passive GM reference only — do NOT recite it or use every item. Play ONE beat, ask at most ONE direct question (then STOP and let the user respond — never chain multiple questions or act/decide for the user), stay concise, and end cleanly.';
 const PASSIVE_HEADER_FR =
-    'Référence passive du MJ uniquement — ne la récite pas et n\'essaie pas de tout utiliser. Ne joue qu\'un seul temps dramatique immédiat, respecte la longueur habituelle des réponses précédentes et rends la main au joueur.';
-
-const LEGACY_FR_ROLE_TO_EN = new Map<string, string>();
-const LEGACY_FR_ROLES = new Set<string>();
-for (const pool of Object.values(NAME_POOLS)) {
-    const frList = pool.rolesFr ?? pool.roles;
-    const enList = pool.rolesEn ?? [];
-    for (let i = 0; i < frList.length; i++) {
-        const frKey = frList[i].trim().toLowerCase();
-        if (!frKey) continue;
-        const enVal = enList[i]?.trim();
-        if (enVal && enVal.toLowerCase() === frKey) continue;
-        LEGACY_FR_ROLES.add(frKey);
-        if (enVal) LEGACY_FR_ROLE_TO_EN.set(frKey, enVal);
-    }
-}
+    'Référence passive du MJ uniquement — ne la récite pas et n\'essaie pas de tout utiliser. Ne joue qu\'UN seul temps dramatique, ne pose qu\'UNE question directe maximum (puis ARRÊTE-TOI pour laisser le joueur répondre — n\'enchaîne jamais plusieurs questions et ne joue pas les décisions du joueur), reste concis et termine proprement.';
 
 function resolveVersionedPsychology(
     npc: CastNpcRow,
@@ -545,41 +530,36 @@ export function renderGmContext(input: RenderGmContextInput): string {
         }
     }
 
-    // 4b. Scene-Momentum Cue (Anti-Loop when scene stays static for >= 5 turns with active pressures/clocks)
+    // 4b. Scene-Momentum Cue (Anti-Loop ONLY when scene is genuinely stalled & small cast)
     if (
         settings.enableShowrunner &&
         snapshot &&
-        snapshot.scene.turns_in_scene >= 5 &&
+        snapshot.scene.turns_since_delta >= 4 &&
+        snapshot.scene.present_actors.length <= 3 &&
         activeClocksOrPressures > 0
     ) {
-        const turns = snapshot.scene.turns_in_scene;
+        const turns = snapshot.scene.turns_since_delta;
         sections.push(
             isFr
-                ? `Dynamique de scène : Cette scène est restée dans le même lieu depuis ${turns} tours — si cela reste naturel, introduis une légère interruption extérieure, une arrivée ou un signe d'une pression active pour faire avancer l'histoire.`
-                : `Scene momentum: This scene has stayed in the same setting for ${turns} turns—if natural, introduce a small outside interruption, arrival, or nudge from an active pressure to move the story forward.`,
+                ? `Dynamique de scène : Cette scène stagne depuis ${turns} tours — si cela reste naturel, introduis une légère interruption extérieure, une arrivée ou un signe d'une pression active pour faire avancer l'histoire.`
+                : `Scene momentum: This scene has stayed static for ${turns} turns—if natural, introduce a small outside interruption, arrival, or nudge from an active pressure to move the story forward.`,
         );
     }
 
-    // 5. Ultra-Compact Casting Ready Bench (Zero-Slop NPC Oracle)
+    // 5. Role-Free Casting Ready Bench (up to 5 bare names — never traps the LLM in a mismatched profession)
     if (settings.enableCastingOracle && bench.length > 0) {
-        const compactItems = bench.slice(0, 3).map((npc) => {
-            const role = npc.seed.role_hint?.trim();
-            if (!role) return npc.name;
-            if (!isFr) {
-                const lower = role.toLowerCase();
-                const mappedEn = LEGACY_FR_ROLE_TO_EN.get(lower);
-                if (mappedEn) return `${npc.name} (${mappedEn})`;
-                if (LEGACY_FR_ROLES.has(lower) || detectChatLanguage([role], 'en') === 'fr') {
-                    return npc.name;
-                }
-            }
-            return `${npc.name} (${role})`;
-        });
-        sections.push(
-            isFr
-                ? `Noms de réserve optionnels (UNIQUEMENT si un nouvel inconnu apparaît naturellement — ne force aucune entrée) : ${compactItems.join(', ')}.`
-                : `Optional spare names (ONLY if a new unnamed extra naturally appears — do NOT force an entrance): ${compactItems.join(', ')}.`,
-        );
+        const maxBench = Math.max(5, CAST_BENCH_SIZE);
+        const bareNames = bench
+            .slice(0, maxBench)
+            .map((npc) => npc.name.trim())
+            .filter(Boolean);
+        if (bareNames.length > 0) {
+            sections.push(
+                isFr
+                    ? `Règle de nommage (si un nouvel inconnu/figurant est nommé, choisis un de ces noms au lieu d'en inventer — ne force aucune entrée) : ${bareNames.join(', ')}.`
+                    : `Naming rule (if ANY new unnamed extra/reporter/bystander is named, pick from these instead of inventing a surname — do NOT force an entrance): ${bareNames.join(', ')}.`,
+            );
+        }
     }
 
     // 6. Positive Craft Nudge (ONLY when structural monotony detected; never lists banned words)
@@ -661,16 +641,17 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
 
         let bench: CastNpcRow[] = [];
         if (settings.enableCastingOracle) {
+            const explicitCulture = deps.getChatCultureExplicit
+                ? deps.getChatCultureExplicit(db, chatId)
+                : (ctx.chatSlot.get<MaestroChatSlot>(db, chatId)?.culturePool ?? null);
+            const culture: CulturePoolId = explicitCulture ?? (chatLang === 'en' ? 'en_modern' : settings.culturePool);
             const existingBench = cast.filter((c) => c.status === 'bench');
-            if (existingBench.length > 0) {
-                bench = existingBench;
-            } else {
-                const explicitCulture = deps.getChatCultureExplicit
-                    ? deps.getChatCultureExplicit(db, chatId)
-                    : (ctx.chatSlot.get<MaestroChatSlot>(db, chatId)?.culturePool ?? null);
-                const culture: CulturePoolId = explicitCulture ?? (chatLang === 'en' ? 'en_modern' : settings.culturePool);
-                bench = deps.ensureBench(db, chatId, culture, chatLang);
-            }
+            const benchMatchesCultureAndSize =
+                existingBench.length >= CAST_BENCH_SIZE &&
+                existingBench.every((c) => c.culture === culture);
+            bench = benchMatchesCultureAndSize
+                ? existingBench
+                : deps.ensureBench(db, chatId, culture, chatLang);
         }
 
         const pendingDirectiveObj = deps.getPendingDirective

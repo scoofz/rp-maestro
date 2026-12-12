@@ -81,12 +81,12 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
         assert.equal(created.status, 200);
         const chatId = created.body.id;
 
-        // 1. GET state initializes Casting Oracle Ready Bench
+        // 1. GET state initializes Casting Oracle Ready Bench (5 names)
         const state1 = await ext(`/chats/${encodeURIComponent(chatId)}/state`);
         assert.equal(state1.status, 200);
         assert.equal(state1.body.chatId, chatId);
         assert.equal(state1.body.localMode, false);
-        assert.equal(state1.body.cast.filter((c) => c.status === 'bench').length, 3);
+        assert.equal(state1.body.cast.filter((c) => c.status === 'bench').length, 5);
 
         // 2. POST local-mode toggle
         const toggleLocal = await ext(`/chats/${encodeURIComponent(chatId)}/local-mode`, 'POST', { localMode: true });
@@ -132,7 +132,7 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
 
         const reroll = await ext(`/chats/${encodeURIComponent(chatId)}/cast/reroll`, 'POST', { culture: 'fr_modern' });
         assert.equal(reroll.status, 200);
-        assert.equal(reroll.body.bench.length, 3);
+        assert.equal(reroll.body.bench.length, 5);
 
         // 4. Insert an accented French beat directly & verify FTS5 matches unaccented query ("epee" <-> "épée")
         const db = sigma.db();
@@ -264,16 +264,40 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
         const stWithDir = await ext(`/chats/${encodeURIComponent(enChatId)}/state`);
         assert.equal(stWithDir.body.pendingDirective?.text, 'Have Nora spot the wet footprints by the doorway.');
 
+        // Seed stale legacy fr_modern bench rows into the English chat DB to verify auto-replacement to 5 en_modern names!
+        const db = sigma.db();
+        db.prepare("DELETE FROM x_rp_maestro_cast WHERE chat_id = ? AND status = 'bench'").run(enChatId);
+        for (const [idx, legacyName] of ['Jérôme Haddad', 'Laurence Marchand', 'Agnès Delacroix'].entries()) {
+            db.prepare(
+                `INSERT INTO x_rp_maestro_cast (chat_id, npc_id, name, status, culture, seed_json, turns_since_spoke)
+                 VALUES (?, ?, ?, 'bench', 'fr_modern', ?, 0)`,
+            ).run(
+                enChatId,
+                `legacy_fr_${idx}`,
+                legacyName,
+                JSON.stringify({ age_hint: 'trentaine', role_hint: 'pharmacien', quirk: 'tapote', voice_tic: 'sec' }),
+            );
+        }
+
         const enPrompt = await api(`/chats/${encodeURIComponent(enChatId)}/prompt`);
         assert.equal(enPrompt.status, 200);
         const joined = (enPrompt.body.messages || []).map((m) => m.content).join('\n\n');
 
+        // Stale fr_modern bench rows were replaced in DB with 5 fresh en_modern bench rows!
+        const refreshedBench = db
+            .prepare("SELECT name, culture FROM x_rp_maestro_cast WHERE chat_id = ? AND status = 'bench'")
+            .all(enChatId);
+        assert.equal(refreshedBench.length, 5);
+        assert.ok(refreshedBench.every((r) => r.culture === 'en_modern'), `Expected all en_modern bench, got ${JSON.stringify(refreshedBench)}`);
+        assert.equal(joined.includes('Jérôme Haddad'), false);
+
         assert.ok(joined.includes('<style_anchors>'));
         assert.ok(joined.includes('<gm_context>'));
         assert.ok(joined.includes('Passive GM reference only'));
+        assert.ok(joined.includes('ask at most ONE direct question'));
         assert.ok(joined.includes('Immediate director cue (for THIS turn only): Have Nora spot the wet footprints by the doorway.'));
         assert.ok(joined.includes('Current scene:'));
-        assert.ok(joined.includes('Optional spare names'));
+        assert.ok(joined.includes('Naming rule (if ANY new unnamed extra/reporter/bystander is named'));
 
         // Clear directive via { text: null }
         const clearDir = await ext(`/chats/${encodeURIComponent(enChatId)}/directive`, 'POST', { text: null });
@@ -286,6 +310,7 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
             'Présents en scène',
             'Figurants disponibles',
             'Noms de réserve',
+            'Règle de nommage',
             'Note de rythme',
             'Extraits de référence',
             'Référence passive',
@@ -295,7 +320,6 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
         }
 
         // Test v1.1 autoEnrollSceneActors + versioned npc_psychology rollback on swipe
-        const db = sigma.db();
         const { autoEnrollSceneActors, listCast } = await import('./_load-ts.mjs').then((m) => m.loadTs('src/server/db.ts'));
         autoEnrollSceneActors(
             {

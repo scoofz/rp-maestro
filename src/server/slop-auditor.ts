@@ -217,13 +217,13 @@ export function analyzeSlopAndCadence(
         return Math.max(max, item.count);
     }, 0);
 
-    // 5. Positive-only craft nudge strictly in `lang` (emitted ONLY when structural monotony is detected)
+    // 5. Positive-only craft nudge strictly in `lang` (zero quoted anti-patterns to avoid Pink Elephant effect)
     let craftNudge: string | null = null;
     if (contrastHits >= 2 || isolatedItalicHits >= 4) {
         craftNudge =
             lang === 'fr'
-                ? 'varie le rythme des phrases : évite les contrastes « pas X, juste Y », les chutes sèches répétitives et les mots isolés en italique ; ancre le moment dans un détail concret neuf.'
-                : "vary sentence rhythm: drop 'Not X, just Y' contrasts, staccato three-word closers, and isolated italicized words; ground the beat in fresh concrete detail.";
+                ? 'varie le rythme : privilégie une prose fluide et des répliques directes, sans reprendre les mêmes métaphores ni mots isolés en italique.'
+                : 'vary sentence rhythm: favor fluid, natural prose and straightforward dialogue; avoid reusing the same metaphors or standalone italicized emphasis.';
     } else if (endingStreak >= 2) {
         craftNudge =
             lang === 'fr'

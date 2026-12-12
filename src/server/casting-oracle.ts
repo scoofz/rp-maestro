@@ -224,7 +224,17 @@ export function ensureBench(
     const rng: () => number = typeof rngOrLang === 'function' ? rngOrLang : Math.random;
 
     const all = readAllCast(db, chatId);
-    const bench = all.filter((c) => c.status === 'bench');
+    const mismatchedBench = all.filter((c) => c.status === 'bench' && c.culture !== culture);
+    if (mismatchedBench.length > 0) {
+        const delStmt = db.prepare(
+            `DELETE FROM ${TABLES.cast} WHERE chat_id = ? AND npc_id = ? AND status = 'bench'`,
+        );
+        for (const stale of mismatchedBench) {
+            delStmt.run(chatId, stale.npc_id);
+        }
+    }
+
+    const bench = all.filter((c) => c.status === 'bench' && c.culture === culture);
     const existingNames = all.map((c) => c.name);
 
     const insert = db.prepare(`

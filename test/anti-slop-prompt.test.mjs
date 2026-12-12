@@ -266,14 +266,16 @@ describe('Prompt Pipeline: trimHistoryStrided & renderGmContext', () => {
             msgIdToTurnIndex,
         });
         assert.ok(ctxUnrelated.includes('Référence passive du MJ uniquement'));
+        assert.ok(ctxUnrelated.includes('UNE question directe maximum'));
         assert.ok(ctxUnrelated.includes('Atelier de reliure'));
         assert.ok(ctxUnrelated.includes('Claire [Spotlight due]'));
         assert.ok(ctxUnrelated.includes('perspective limitée : pense que le coffre est encore scellé'));
         assert.equal(ctxUnrelated.includes('Garde-fou épistémique'), false);
         assert.ok(ctxUnrelated.includes('Ronde de nuit'));
         assert.equal(ctxUnrelated.includes('Vieux rendez-vous'), false);
-        assert.ok(ctxUnrelated.includes('Noms de réserve optionnels'));
+        assert.ok(ctxUnrelated.includes('Règle de nommage'));
         assert.ok(ctxUnrelated.includes('Gaspard Perrin'));
+        assert.equal(ctxUnrelated.includes('(coursier)'), false, 'Spare names must be bare without profession parentheticals');
         assert.equal(ctxUnrelated.includes('Note de rythme : Note de rythme'), false);
 
         // Case 2 (FR): User mentions "médaillon" -> secret guardrail ACTIVATES specifically for oblivious Claire
@@ -475,10 +477,13 @@ describe('Prompt Pipeline: trimHistoryStrided & renderGmContext', () => {
             },
         ], 'en');
 
-        // Passive-reference & single-beat header + compact non-pushy spare names line
+        // Passive-reference & 1-question max / player-agency header + role-free bare Naming rule line
         assert.ok(gmEn.includes('Passive GM reference only'));
-        assert.ok(gmEn.includes('Advance only one immediate dramatic beat'));
-        assert.ok(gmEn.includes('Optional spare names (ONLY if a new unnamed extra naturally appears'));
+        assert.ok(gmEn.includes('ask at most ONE direct question'));
+        assert.ok(gmEn.includes('Naming rule (if ANY new unnamed extra/reporter/bystander is named'));
+        assert.ok(gmEn.includes('Mireille Perrin, Benoît Caron'));
+        assert.equal(gmEn.includes('(pharmacist)'), false, 'Bare spare names must not attach fixed professions');
+        assert.equal(gmEn.includes('(nurse)'), false, 'Bare spare names must not attach fixed professions');
         assert.ok(gmEn.includes('Epistemic boundary:'));
 
         // ZERO French bleed anywhere in EN blocks!
@@ -851,6 +856,9 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
         const contrastStateEn = analyzeSlopAndCadence(contrastRepliesEn, null, [], [], 'en');
         assert.ok(contrastStateEn.craft_nudge && contrastStateEn.craft_nudge.length > 15);
         assert.equal(detectChatLanguage([contrastStateEn.craft_nudge], 'fr'), 'en');
+        // Zero Pink-Elephant anti-pattern quotes inside craft_nudge!
+        assert.equal(/not\s+x/i.test(contrastStateEn.craft_nudge), false, `Pink-Elephant quote found: ${contrastStateEn.craft_nudge}`);
+        assert.equal(/just\s+y/i.test(contrastStateEn.craft_nudge), false, `Pink-Elephant quote found: ${contrastStateEn.craft_nudge}`);
 
         const contrastRepliesFr = [
             'Il ferma le cahier. Pas de colère, juste une fatigue froide.',
@@ -859,6 +867,7 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
         const contrastStateFr = analyzeSlopAndCadence(contrastRepliesFr, null, [], [], 'fr');
         assert.ok(contrastStateFr.craft_nudge && contrastStateFr.craft_nudge.length > 15);
         assert.equal(detectChatLanguage([contrastStateFr.craft_nudge], 'en'), 'fr');
+        assert.equal(/pas\s+x/i.test(contrastStateFr.craft_nudge), false, `Pink-Elephant quote found: ${contrastStateFr.craft_nudge}`);
 
         const italicRepliesEn = [
             'She *knew* the door was *locked*, yet she *still* tried the handle.',
@@ -866,9 +875,10 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
         ];
         const italicStateEn = analyzeSlopAndCadence(italicRepliesEn, null, [], [], 'en');
         assert.ok(italicStateEn.craft_nudge && italicStateEn.craft_nudge.length > 15);
+        assert.equal(/not\s+x/i.test(italicStateEn.craft_nudge), false);
     });
 
-    it('prompt.ts renders versioned npc_psychology overlay, one-shot pendingDirective, and scene-momentum cue', () => {
+    it('prompt.ts renders versioned npc_psychology overlay, one-shot pendingDirective, and stall-only scene-momentum cue', () => {
         const snap = {
             chat_id: 'v11',
             seq: 10,
@@ -878,6 +888,7 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
                 location: 'Kitchen',
                 present_actors: ['Nora'],
                 turns_in_scene: 6,
+                turns_since_delta: 4,
             },
             entities: createEmptyEntityState(),
             slop_state: createEmptySlopState(),
@@ -924,12 +935,29 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
             updated_at: Date.now(),
         };
 
+        const fiveBench = ['Hannah Okafor', 'David Gallagher', 'Priya Nair', 'Owen Kowalski', 'Tessa Morales'].map(
+            (name, idx) => ({
+                chat_id: 'v11',
+                npc_id: `b_${idx}`,
+                name,
+                status: 'bench',
+                culture: 'en_modern',
+                seed: { age_hint: '30s', role_hint: 'locksmith', quirk: 'taps', voice_tic: 'dry' },
+                agenda: null,
+                surface_mask: null,
+                hidden_motive: null,
+                epistemic_blindspot: null,
+                turns_since_spoke: 0,
+                introduced_msg_id: null,
+            }),
+        );
+
         const renderedEn = renderGmContext({
             settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true, enableShowrunner: true },
             snapshot: snap,
             fronts: versionedFronts,
             cast: dbCast,
-            bench: [],
+            bench: fiveBench,
             retrievedBeats: [],
             latestUserMessage: 'Hello.',
             chatLang: 'en',
@@ -942,6 +970,9 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
         assert.ok(renderedEn.includes('VERSIONED_ROLLBACK_AGENDA'));
         assert.equal(renderedEn.includes('STALE_DB_AGENDA'), false);
         assert.ok(renderedEn.includes('Scene momentum:'));
+        // All 5 bare bench names present with ZERO "(locksmith)" parentheticals!
+        assert.ok(renderedEn.includes('Hannah Okafor, David Gallagher, Priya Nair, Owen Kowalski, Tessa Morales'));
+        assert.equal(renderedEn.includes('(locksmith)'), false);
 
         // FR directive + momentum check
         const renderedFr = renderGmContext({
@@ -959,10 +990,41 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
         });
         assert.ok(renderedFr.includes('Directive immédiate du MJ (pour CE tour uniquement) : Fais intervenir Nora maintenant.'));
 
-        // No momentum cue when turns_in_scene < 5
-        const shortScene = renderGmContext({
+        // MUST NOT fire Scene momentum during a lively 5-actor press conference (turns_in_scene=7, turns_since_delta=0)!
+        const livelyPressConf = renderGmContext({
             settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true, enableShowrunner: true },
-            snapshot: { ...snap, scene: { ...snap.scene, turns_in_scene: 2 } },
+            snapshot: {
+                ...snap,
+                scene: {
+                    ...snap.scene,
+                    turns_in_scene: 7,
+                    turns_since_delta: 0,
+                    present_actors: ['Tom', 'Nova', 'Reporter A', 'Reporter B', 'Moderator'],
+                },
+            },
+            fronts: versionedFronts,
+            cast: dbCast,
+            bench: [],
+            retrievedBeats: [],
+            latestUserMessage: 'Next question.',
+            chatLang: 'en',
+            activeTurnIndex: 10,
+            msgIdToTurnIndex: new Map(),
+        });
+        assert.equal(livelyPressConf.includes('Scene momentum:'), false);
+
+        // MUST NOT fire Scene momentum when > 3 actors are present even if turns_since_delta >= 4
+        const crowdedRoom = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS, enablePresenceBlock: true, enableShowrunner: true },
+            snapshot: {
+                ...snap,
+                scene: {
+                    ...snap.scene,
+                    turns_in_scene: 7,
+                    turns_since_delta: 5,
+                    present_actors: ['Tom', 'Nova', 'Dr. Reyes', 'Guard'],
+                },
+            },
             fronts: versionedFronts,
             cast: dbCast,
             bench: [],
@@ -972,7 +1034,7 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
             activeTurnIndex: 10,
             msgIdToTurnIndex: new Map(),
         });
-        assert.equal(shortScene.includes('Scene momentum:'), false);
+        assert.equal(crowdedRoom.includes('Scene momentum:'), false);
     });
 
     it('showrunner.ts preserves 360-char epistemic_blindspot and merges versioned npc_psychology', () => {
