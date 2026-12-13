@@ -267,6 +267,7 @@ describe('Prompt Pipeline: trimHistoryStrided & renderGmContext', () => {
         });
         assert.ok(ctxUnrelated.includes('Référence passive du MJ uniquement'));
         assert.ok(ctxUnrelated.includes('ne termine jamais par une question de choix méta'));
+        assert.ok(ctxUnrelated.includes("Pour quelqu'un qui prétend être X"));
         assert.ok(ctxUnrelated.includes('Atelier de reliure'));
         assert.ok(ctxUnrelated.includes('Claire [Spotlight due]'));
         assert.ok(ctxUnrelated.includes('perspective limitée : pense que le coffre est encore scellé'));
@@ -480,6 +481,7 @@ describe('Prompt Pipeline: trimHistoryStrided & renderGmContext', () => {
         // Passive-reference & 1-question max / player-agency header + role-free bare Naming rule line
         assert.ok(gmEn.includes('Passive GM reference only'));
         assert.ok(gmEn.includes('never end with a meta choice question'));
+        assert.ok(gmEn.includes('For someone who claims to be X'));
         assert.ok(gmEn.includes('Naming rule (if ANY new unnamed extra/reporter/bystander is named'));
         assert.ok(gmEn.includes('Mireille Perrin, Benoît Caron'));
         assert.equal(gmEn.includes('(pharmacist)'), false, 'Bare spare names must not attach fixed professions');

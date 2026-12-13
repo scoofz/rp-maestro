@@ -75,6 +75,7 @@ export const KNOWN_SLOP_PHRASES: readonly string[] = [
     'predatory grace',
     'ozone and copper',
     'copper and ozone',
+    'for someone who',
     // French clichés
     'un frisson parcourut',
     'souffle se coupa',
@@ -96,6 +97,7 @@ export const KNOWN_SLOP_PHRASES: readonly string[] = [
     'dans un murmure rauque',
     'le poids du silence',
     'une électricité statique',
+    'pour quelqu\'un qui',
 ];
 
 /**

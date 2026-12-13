@@ -73,9 +73,9 @@ const LANG_DETECT_WINDOW = 8;
 
 
 const PASSIVE_HEADER_EN =
-    'Passive GM reference only — do NOT recite it or use every item. Play ONE beat, never end with a meta choice question ("Does X do A or B?"); stop naturally on in-world dialogue or action and let the user respond — never chain questions or act/decide for the user. Stay concise.';
+    'Passive GM reference only — do NOT recite it or use every item. Play ONE beat, never end with a meta choice question ("Does X do A or B?"); stop naturally on in-world dialogue or action and let the user respond — never chain questions or act/decide for the user. No stock quips in dialogue: never the backhanded "For someone who claims to be X, you\'re surprisingly Y", never open a line with "You know, <name>,". Stay concise.';
 const PASSIVE_HEADER_FR =
-    'Référence passive du MJ uniquement — ne la récite pas et n\'essaie pas de tout utiliser. Ne joue qu\'UN seul temps dramatique, ne termine jamais par une question de choix méta (« X fait-il A ou B ? ») ; arrête-toi naturellement sur une réplique ou une action dans l\'univers et laisse le joueur répondre — n\'enchaîne jamais les questions et ne joue pas les décisions du joueur. Reste concis.';
+    'Référence passive du MJ uniquement — ne la récite pas et n\'essaie pas de tout utiliser. Ne joue qu\'UN seul temps dramatique, ne termine jamais par une question de choix méta (« X fait-il A ou B ? ») ; arrête-toi naturellement sur une réplique ou une action dans l\'univers et laisse le joueur répondre — n\'enchaîne jamais les questions et ne joue pas les décisions du joueur. Pas de répliques toutes faites : jamais le compliment piquant « Pour quelqu\'un qui prétend être X, tu es étonnamment Y », jamais de réplique qui commence par « Tu sais, <nom>, ». Reste concis.';
 
 function resolveVersionedPsychology(
     npc: CastNpcRow,

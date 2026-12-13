@@ -19,7 +19,7 @@ import { KNOWN_SLOP_PHRASES, META_CHOICE_ENDING_RE } from '../shared/slop-lists.
  */
 
 /** Too generic to justify deleting the sentence around them. */
-const NOT_SCRUBBED = new Set(['a mix of', 'the weight of', 'un rictus']);
+const NOT_SCRUBBED = new Set(['a mix of', 'the weight of', 'un rictus', "pour quelqu'un qui"]);
 
 /** Narration sentences up to this length go entirely; longer ones only lose the cliché clause. */
 const MAX_DROPPED_SENTENCE_WORDS = 25;
