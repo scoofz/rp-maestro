@@ -1,7 +1,7 @@
 /**
  * Routes Scribe/Showrunner local calls between the Linux llama-server and an optional Mac fallback.
  * The Linux box is shared (games on the same GPU crush prompt eval), so when it is unreachable or
- * gives no first token in time, it is benched for a cooldown and the Mac serves the same model.
+ * gives no first token in time, it is benched for a cooldown and the Mac serves (possibly a smaller model).
  */
 
 export const LINUX_FIRST_TOKEN_BUDGET_MS = 40_000;
@@ -18,6 +18,7 @@ export interface LocalCallTarget {
 export type LocalCall = (
     url: string,
     budget: { firstTokenTimeoutMs?: number; stallIsFatal?: boolean },
+    viaMac: boolean,
 ) => Promise<string>;
 
 /** Unreachable, refused, timed out or stalled before the first token: the Linux box, not the prompt, is at fault. */
@@ -61,25 +62,33 @@ export async function callLocalWithMacFallback(
         // No fallback: keep the normal budgets (a slow Linux may still finish), but stop piling jobs on a sick box.
         if (isLinuxBenched(linux, now())) throw new LinuxBenchedError(benchedUntil.get(linux)!);
         try {
-            return { content: await call(linux, {}), target: { url: linux, viaMac: false } };
+            return { content: await call(linux, {}, false), target: { url: linux, viaMac: false } };
         } catch (err) {
             if (!signal?.aborted && isLinuxUnavailableError(err)) bench(linux, now());
             throw err;
         }
     }
     if (!linux || isLinuxBenched(linux, now())) {
-        return { content: await call(mac, {}), target: { url: mac, viaMac: true } };
+        return { content: await call(mac, {}, true), target: { url: mac, viaMac: true } };
     }
     try {
         const content = await call(linux, {
             firstTokenTimeoutMs: LINUX_FIRST_TOKEN_BUDGET_MS,
             stallIsFatal: true,
-        });
+        }, false);
         return { content, target: { url: linux, viaMac: false } };
     } catch (err) {
         if (signal?.aborted || !isLinuxUnavailableError(err)) throw err;
         bench(linux, now());
         onSwitch?.('Linux lent ou injoignable : bascule sur le Mac (10 min)…');
-        return { content: await call(mac, {}), target: { url: mac, viaMac: true } };
+        return { content: await call(mac, {}, true), target: { url: mac, viaMac: true } };
     }
 }
+
+/** Model for a target: the Mac may run a different (smaller) model, e.g. on Ollama. */
+export function localModel(s: { linuxModel: string; macFallbackModel: string }, viaMac: boolean): string {
+    return viaMac ? s.macFallbackModel.trim() || s.linuxModel : s.linuxModel;
+}
+
+/** Ollama ignores chat_template_kwargs; only a top-level reasoning_effort turns thinking off. */
+export const MAC_EXTRA_BODY = { extraBody: { reasoning_effort: 'none' } };

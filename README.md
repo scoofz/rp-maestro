@@ -52,7 +52,7 @@ For each important NPC, the Showrunner keeps a public face, a hidden motive and 
 - **Per-chat mode.** A composer button switches a chat between **Cloud** and **Local Scene** (everything stays on your `llama-server`, handy for private scenes).
 - **Automatic failover.** If the cloud provider errors out, times out, or refuses (in English or French), the reply quietly continues on your local server.
 - **Slow or offline local server.** If `llama-server` is unreachable or too slow (for example because a game is using the GPU), it is paused for 10 minutes. Background jobs are skipped instead of piling up, and the story keeps going on the cloud. Once it is back, the Scribe catches up on the turns it missed.
-- **Optional backup server.** You can point RP Maestro at a second `llama-server` (for example on your Mac) that takes over the background jobs while the main one is paused.
+- **Optional backup server.** You can point RP Maestro at a second server (`llama-server` or Ollama, for example on your Mac) that takes over the background jobs while the main one is paused. It can run a smaller model.
 
 ### Director controls
 - **`/cmd <instruction>`** in the composer: a one-time note to the narrator for the next reply (*"/cmd Have the guard notice the forged papers"*).
@@ -97,7 +97,8 @@ To install somewhere else: `node scripts/install.mjs --target "/path/to/ProjectS
 | Setting | What it does |
 |---|---|
 | **Linux server URL** | Your main `llama-server` (Scribe, local scenes, failover). |
-| **Mac fallback URL** | Optional second `llama-server` that takes over background jobs when the main one is paused. Leave blank to disable. |
+| **Mac fallback URL** | Optional second server (`llama-server` or Ollama) that takes over background jobs when the main one is paused. Leave blank to disable. |
+| **Mac fallback model** | Model name on that server (required for Ollama, e.g. `qwen3.5:4b`). Blank = same as the Linux model. |
 | **Auto-Failover / Early Refusal Catcher** | Continue on the local server when the cloud errors out or refuses. |
 | **Direct Linux Scribe** | The Scribe calls `llama-server` directly (recommended). Turn off to use a Sigma connection profile instead. |
 | **Scribe / Showrunner profile** | Which connection those jobs use when they don't go straight to `llama-server`. A strong cloud model is a good choice for the Showrunner (one call every few turns). |

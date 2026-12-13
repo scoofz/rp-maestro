@@ -18,6 +18,8 @@ export interface MaestroSettings {
     linuxUrl: string;
     linuxModel: string;
     macFallbackUrl: string;
+    /** Model name on the Mac fallback (Ollama needs one); blank = linuxModel. */
+    macFallbackModel: string;
     autoFailover: boolean;
     refusalCatch: boolean;
     scribeUseDirectLinux: boolean;

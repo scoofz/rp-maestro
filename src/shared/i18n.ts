@@ -247,10 +247,14 @@ const EN = {
     'set.linuxModel.placeholder': 'Blank = active model loaded by llama-server',
     'set.linuxModel.hint':
         'Leave empty to use whatever model is currently loaded on llama-server.',
-    'set.macFallbackUrl.label': 'Mac fallback URL (llama-server, optional)',
+    'set.macFallbackUrl.label': 'Mac fallback URL (llama-server or Ollama, optional)',
     'set.macFallbackUrl.placeholder': 'http://127.0.0.1:8082/v1',
     'set.macFallbackUrl.hint':
-        'Scribe & Showrunner switch here for 10 min when the Linux server is unreachable or too slow (no first token within 40s). Run the same model. Blank = disabled.',
+        'Scribe & Showrunner switch here for 10 min when the Linux server is unreachable or too slow (no first token within 40s). Blank = disabled.',
+    'set.macFallbackModel.label': 'Mac fallback model (optional)',
+    'set.macFallbackModel.placeholder': 'e.g. qwen3.5:4b',
+    'set.macFallbackModel.hint':
+        'Model name on the Mac server (required for Ollama). Thinking is turned off. Blank = same as the Linux model.',
     'set.autoFailover.label': 'Auto-Failover to Linux',
     'set.autoFailover.hint':
         'Automatically fails over to Linux llama-server on NanoGPT HTTP 429/5xx, timeout, or network failure.',
@@ -564,10 +568,14 @@ const FR: Record<I18nKey, string> = {
     'set.linuxModel.placeholder': 'Vide = modèle actif sur llama-server',
     'set.linuxModel.hint':
         'Laissez vide pour utiliser directement le modèle actuellement chargé par llama-server.',
-    'set.macFallbackUrl.label': 'URL de secours Mac (llama-server, optionnel)',
+    'set.macFallbackUrl.label': 'URL de secours Mac (llama-server ou Ollama, optionnel)',
     'set.macFallbackUrl.placeholder': 'http://127.0.0.1:8082/v1',
     'set.macFallbackUrl.hint':
-        'Le Scribe et le Showrunner basculent ici pendant 10 min quand le serveur Linux est injoignable ou trop lent (aucun token en 40 s). Faites tourner le même modèle. Vide = désactivé.',
+        'Le Scribe et le Showrunner basculent ici pendant 10 min quand le serveur Linux est injoignable ou trop lent (aucun token en 40 s). Vide = désactivé.',
+    'set.macFallbackModel.label': 'Modèle de secours Mac (optionnel)',
+    'set.macFallbackModel.placeholder': 'ex. qwen3.5:4b',
+    'set.macFallbackModel.hint':
+        'Nom du modèle sur le serveur Mac (obligatoire pour Ollama). La réflexion est désactivée. Vide = même modèle que Linux.',
     'set.autoFailover.label': 'Auto-Failover vers Linux',
     'set.autoFailover.hint':
         'Bascule automatiquement vers Linux en cas d’erreur HTTP 429/5xx, timeout ou coupure réseau sur NanoGPT.',

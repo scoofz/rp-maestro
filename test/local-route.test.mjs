@@ -136,3 +136,21 @@ describe('scribeWindow (catch-up)', () => {
         assert.deepEqual(scribeWindow(seqs, 1), { size: 8, charsPerMessage: 1200, catchUp: true });
     });
 });
+
+describe('Mac model routing', () => {
+    it('passes viaMac to the call and picks the Mac model, else the Linux one', async () => {
+        const { localModel, MAC_EXTRA_BODY } = await loadTs('src/server/local-route.ts');
+        resetLocalRoute();
+        const seen = [];
+        await callLocalWithMacFallback(LINUX, MAC, async (url, _b, viaMac) => {
+            seen.push(viaMac);
+            if (url === LINUX) throw new Error('fetch failed');
+            return 'ok';
+        });
+        assert.deepEqual(seen, [false, true]);
+        assert.equal(localModel({ linuxModel: 'qwen4', macFallbackModel: 'qwen3.5:4b' }, true), 'qwen3.5:4b');
+        assert.equal(localModel({ linuxModel: 'qwen4', macFallbackModel: ' ' }, true), 'qwen4');
+        assert.equal(localModel({ linuxModel: 'qwen4', macFallbackModel: 'qwen3.5:4b' }, false), 'qwen4');
+        assert.equal(MAC_EXTRA_BODY.extraBody.reasoning_effort, 'none');
+    });
+});

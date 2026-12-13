@@ -19,7 +19,7 @@ import {
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
 import { STOPWORDS } from '../shared/slop-lists.ts';
-import { callLocalWithMacFallback, LinuxBenchedError } from './local-route.ts';
+import { callLocalWithMacFallback, LinuxBenchedError, localModel, MAC_EXTRA_BODY } from './local-route.ts';
 
 export interface ScribeDeps {
     getSettings(db: Database): MaestroSettings;
@@ -831,6 +831,8 @@ export async function callDirectLinuxScribe(
         firstTokenTimeoutMs?: number;
         /** Rethrow first-token stalls (any tier) instead of retrying Tier 1: lets the caller switch endpoints. */
         stallIsFatal?: boolean;
+        /** Merged into every tier's body (e.g. Ollama's `reasoning_effort: 'none'`). */
+        extraBody?: Record<string, unknown>;
     },
 ): Promise<string> {
     const endpoint = normalizeChatCompletionsUrl(linuxUrl);
@@ -862,6 +864,7 @@ export async function callDirectLinuxScribe(
                 max_tokens: SCRIBE_MAX_TOKENS,
                 stream: true,
                 cache_prompt: true,
+                ...opts?.extraBody,
             };
 
             const tiers: Array<Record<string, unknown>> = [
@@ -1267,8 +1270,9 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
             const routed = await callLocalWithMacFallback(
                 settings.linuxUrl,
                 settings.macFallbackUrl,
-                (url, budget) =>
-                    callDirectLinuxScribe(url, settings.linuxModel, msgs, signal, {
+                (url, budget, viaMac) =>
+                    callDirectLinuxScribe(url, localModel(settings, viaMac), msgs, signal, {
+                        ...(viaMac ? MAC_EXTRA_BODY : {}),
                         ...callOpts,
                         ...budget,
                         onProgress: opts?.onProgress,
@@ -1277,7 +1281,9 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
                 opts?.onProgress,
             );
             rawOutput = routed.content;
-            scribeModel = (settings.linuxModel.trim() || 'linux-local') + (routed.target.viaMac ? ' (mac)' : '');
+            scribeModel =
+                (localModel(settings, routed.target.viaMac).trim() || 'linux-local') +
+                (routed.target.viaMac ? ' (mac)' : '');
             usedDirectLinux = true;
             return true;
         };

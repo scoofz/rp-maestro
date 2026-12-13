@@ -183,6 +183,18 @@ export function registerSettings(
                         >
                         <span class="settings-hint">${esc(tr('set.macFallbackUrl.hint'))}</span>
                     </div>
+                    <div class="settings-row">
+                        <label for="rpm-set-macFallbackModel">${esc(tr('set.macFallbackModel.label'))}</label>
+                        <input
+                            id="rpm-set-macFallbackModel"
+                            type="text"
+                            class="glass-input"
+                            data-rpm-text="macFallbackModel"
+                            placeholder="${esc(tr('set.macFallbackModel.placeholder'))}"
+                            value="${esc(getStr(ctx, 'macFallbackModel'))}"
+                        >
+                        <span class="settings-hint">${esc(tr('set.macFallbackModel.hint'))}</span>
+                    </div>
                     ${renderSwitchRow(
                         ctx,
                         'autoFailover',

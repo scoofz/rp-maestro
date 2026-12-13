@@ -83,6 +83,7 @@ export function getSettings(ctx: ServerContext, db: Database): MaestroSettings {
         linuxUrl: String(read('linuxUrl') || DEFAULT_SETTINGS.linuxUrl).trim(),
         linuxModel: String(read('linuxModel') ?? DEFAULT_SETTINGS.linuxModel).trim(),
         macFallbackUrl: String(read('macFallbackUrl') ?? '').trim(),
+        macFallbackModel: String(read('macFallbackModel') ?? '').trim(),
         autoFailover: coerceBool(read('autoFailover'), DEFAULT_SETTINGS.autoFailover),
         refusalCatch: coerceBool(read('refusalCatch'), DEFAULT_SETTINGS.refusalCatch),
         scribeUseDirectLinux: coerceBool(

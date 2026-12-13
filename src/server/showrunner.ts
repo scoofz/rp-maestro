@@ -15,7 +15,7 @@ import {
 } from '../shared/types.ts';
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
-import { callLocalWithMacFallback, LinuxBenchedError } from './local-route.ts';
+import { callLocalWithMacFallback, LinuxBenchedError, localModel, MAC_EXTRA_BODY } from './local-route.ts';
 
 export interface ShowrunnerDeps {
     getSettings(db: Database): MaestroSettings;
@@ -920,6 +920,8 @@ export async function callDirectLinuxShowrunner(
         firstTokenTimeoutMs?: number;
         /** Rethrow first-token stalls (any tier) instead of retrying Tier 1: lets the caller switch endpoints. */
         stallIsFatal?: boolean;
+        /** Merged into every tier's body (e.g. Ollama's `reasoning_effort: 'none'`). */
+        extraBody?: Record<string, unknown>;
     },
 ): Promise<string> {
     const endpoint = normalizeChatCompletionsUrl(linuxUrl);
@@ -962,6 +964,7 @@ export async function callDirectLinuxShowrunner(
                 max_tokens: SHOWRUNNER_MAX_TOKENS,
                 stream: true,
                 cache_prompt: true,
+                ...opts?.extraBody,
             };
 
             const tiers: Array<Record<string, unknown>> = [
@@ -1270,8 +1273,9 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
             const routed = await callLocalWithMacFallback(
                 settings.linuxUrl,
                 settings.macFallbackUrl,
-                (url, budget) =>
-                    callDirectLinuxShowrunner(url, settings.linuxModel, msgs, signal, {
+                (url, budget, viaMac) =>
+                    callDirectLinuxShowrunner(url, localModel(settings, viaMac), msgs, signal, {
+                        ...(viaMac ? MAC_EXTRA_BODY : {}),
                         forceJsonObject,
                         ...budget,
                         onProgress: opts?.onProgress,
