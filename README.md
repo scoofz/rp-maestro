@@ -1,103 +1,133 @@
 # RP Maestro
 
-**A Dual-LLM Hybrid Roleplay Engine & Anti-Slop Suite for [Project Sigma](https://github.com/Sillyanonymous/ProjectSigma) (`v1.6.0` / Extension API `2.13`).**
+**A roleplay companion for [Project Sigma](https://github.com/Sillyanonymous/ProjectSigma) (v1.6.0, extension API 2.13) that gives long stories a memory and fights AI "slop".**
 
-RP Maestro solves the two core failure modes of long-horizon AI roleplay: **context rot / memory amnesia** over 100+ turns, and **LLM prose slop** (cliché names like *Vance/Voss/Elara*, repetitive contrast cadences, sycophantic NPCs, and frozen scenes) — with **near-zero added latency** on the critical path.
-
----
-
-## Architecture: The Dual-LLM Hybrid Loop
-
-Instead of asking a small local model to brute-force 128k raw chat logs synchronously before every turn, RP Maestro splits responsibilities across three specialized layers:
-
-![RP Maestro Dual-LLM Architecture](docs/rp-maestro-architecture.png)
-
-<details>
-<summary>Technical data-flow diagram (ASCII)</summary>
-
-```text
-┌────────────────────────────────────┐      ┌──────────────────────────────────────────┐
-│  Control Plane (0% GPU / Silent)   │      │  Local llama.cpp Node (0 Cloud Quota)    │
-│  Project Sigma + RP Maestro Core   │◄────►│  • Async Post-Turn Scribe (JSON deltas)  │
-│  • Event-Sourced SQLite + FTS5     │ LAN  │  • Qwen4/Qwen3 No-Think SSE + Fast-Abort │
-│  • Casting Oracle + Slop Auditor   │      │  • Shared Per-Endpoint FIFO Queue        │
-│  • Prefix-Stable Prompt Compiler   │      │  • Seamless Uncensored / Private Fallback│
-│  • Smart Router & Refusal Shield   │      └──────────────────────────────────────────┘
-└─────────────────┬──────────────────┘
-                  │ Sync Critical Path (<100ms overhead, lean 16k–24k ctx)
-                  ▼
-┌────────────────────────────────────┐
-│  Cloud Frontier Pen (e.g. NanoGPT) │
-│  • Fast Loop: Literary Narration   │
-│  • Slow Loop (async, 1x / 8 turns):│
-│    Showrunner Clocks & Fronts      │
-└────────────────────────────────────┘
-```
-
-</details>
-
-*(Works equally well in **100% Local mode** or **Hybrid Cloud + Local** mode — no external proxy daemon required.)*
+Long roleplays usually break down the same way: after a hundred turns the model forgets who is in the room, NPCs agree with everything you say, and the prose fills up with the same clichés (*a shiver down her spine*, *Elara Voss*, *the air thick with tension*). RP Maestro tackles both problems without slowing down your turns.
 
 ---
 
-## Key Features
+## The idea in 30 seconds
 
-- **Swipe-, Edit-, and Branch-Proof Versioned Memory:** All snapshots, bi-temporal beats, Golden Turns, and Showrunner Fronts live in Project Sigma's SQLite library (`x_rp_maestro_*`) keyed by `(chat_id, seq, digest)` with `ON DELETE CASCADE ON UPDATE CASCADE` and immutable `chat_messages.id` anchors. Swiping, deleting earlier turns, or forking a chat rolls back world state and NPC psychology with zero corruption.
-- **Zero-Latency Async Scribe + Periodic Showrunner:**
-  - **Fast Background Loop (Local Scribe):** Runs during human read/type time after each completed assistant turn, extracting literal scene deltas, inventory changes, physical scars, and quote-verified episodic beats indexed in SQLite FTS5 (`unicode61 remove_diacritics 2`). Includes a 5-tier Qwen4/Qwen3 no-think fallback ladder, SSE streaming progress, runaway-thinking fast-abort, and a shared per-endpoint FIFO queue for `-np 1` servers.
-  - **Slow Background Loop (Showrunner):** Runs every *N* turns, on scene boundaries, or when physical scene stagnation is detected — updating *Blades in the Dark*-style **Consequence Clocks**, **Conditional Fronts** (with TTL auto-expiry), off-screen events, and versioned **NPC Agendas & Subtext Triplets** (`Surface Mask | Hidden Motive | Epistemic Blind Spot`).
-- **First-Class `rp-maestro` Routing Adapter:**
-  - Cleanly routes main narration to your cloud subscription endpoint (strictly stripping `llama.cpp`-only samplers and PAYG cache headers) while forwarding full local samplers (`Min-P`, `DRY`, `XTC`, `Top-nσ`, `Adaptive-P`, `cache_prompt`, and `/tokenize`-resolved soft `logit_bias`) + Qwen4-safe `foldLinuxMessages` to local `llama-server`.
-  - **Automatic Failover & `<think>`-Aware Refusal Catcher:** Silently catches HTTP 429/5xx errors or EN/FR refusals (even after `<think>...</think>` blocks) before yielding visible text and streams seamlessly from your local Linux node.
-  - **Per-Chat 🔒 Local / Private Scene Toggle** right in the chat composer.
-- **Anti-Slop Suite & Casting Oracle:**
-  - **Deterministic Casting Oracle:** Pre-rolls culturally grounded, phonetically collision-checked spare NPC names across 6 pools (`en_modern`, `fr_modern`, `fr_historical`, `european_noir`, `fantasy_grounded`, `scifi_grounded`), banning 100+ RLHF cliché names (*Chen, Vance, Voss, Elara, Thorne, Blackwood…*).
-  - **Cadence & Cloud Slop Auditor:** Detects repeated n-grams, paragraph opener skew, theatrical endings, `"Not X, just Y"` contrast loops, and isolated `*italic*` emphasis crutches — feeding dynamic soft-bans locally and positive-only craft nudges to cloud models.
-  - **Golden Turn Style Anchors:** Pin up to 3 favorite replies (`⭐`) into the static KV-cached prefix for few-shot prose calibration.
-- **Director Controls (`/cmd`, `/spotlight`, & GM Screen):**
-  - Type `/cmd <directive>` or `/spotlight <NPC>` directly in the composer (standalone or on a trailing line) — or click **🎤 Spotlight** on any NPC card in the GM Screen — to inject a clean, one-shot director cue that auto-clears after the reply.
-  - Auto-detects English vs. French per chat for zero language bleed in `<gm_context>`, plus full **EN / FR UI i18n** (`Auto / English / Français`) and modular toggles for clean coexistence with extensions like `presence-ledger`.
+RP Maestro splits the work between two models:
+
+- **The narrator** (usually a strong cloud model, e.g. through NanoGPT) does what big models do best: write the story.
+- **The scribe** (a local model on `llama-server`) works in the background, like a clerk: it keeps notes on where everyone is, what happened, who knows what, and what the NPCs want.
+
+The narrator never has to reread the whole chat. Each turn it gets a short, up-to-date briefing instead, plus a cleaned-up history.
+
+![RP Maestro architecture](docs/rp-maestro-architecture.png)
+
+It also works fully local (both roles on `llama-server`) or fully cloud.
 
 ---
 
-## Quick Start (Project Sigma `v1.6.0` / API `2.13`)
+## What happens on each turn
 
-### Requirements
-- Node.js `>= 22.15`
-- Project Sigma `v1.6.0+` (Extension API `2.13`)
-- Optional: a local `llama-server` endpoint (e.g. `http://127.0.0.1:8081/v1`) and/or a cloud OpenAI-compatible subscription endpoint (e.g. NanoGPT).
+1. **You send your message.** RP Maestro builds the prompt: the recent chat, cleaned of clichés, plus a short *GM briefing* (current scene, who is present, relevant past events, NPC goals, spare names for new characters).
+2. **The narrator replies**, through the cloud or locally depending on the chat's mode.
+3. **While you read and type**, the **Scribe** reads the new reply and updates the scene notes: location, time, who is present, items gained or lost, lasting injuries, key events (each backed by a quote from the text).
+4. **Every few turns** (and on scene changes, or when the story has stalled), the **Showrunner** looks at the bigger picture: it advances consequence clocks, sets up looming threats, and updates each NPC's agenda.
 
-### Build, Test & Install
+Steps 3 and 4 run in the background, so you never wait for them.
+
+---
+
+## Features
+
+### A memory that survives swipes, edits and branches
+Everything RP Maestro knows is tied to the exact message it came from. Swipe a reply, edit it, delete earlier turns or fork the chat, and the scene state and NPC moods roll back to match. Nothing gets out of sync.
+
+### NPCs with their own agenda
+For each important NPC, the Showrunner keeps a public face, a hidden motive and a blind spot (what they don't know). The narrator is reminded of these, so NPCs push back, lie, and want things instead of simply agreeing with you.
+
+### Fighting slop
+- **History de-slop.** Models imitate their own past replies, so clichés pile up turn after turn. Before each turn, RP Maestro removes cliché narration from the narrator's **past** replies, in the copy sent to the model only. Your stored chat is never changed, and dialogue and your own messages are never touched.
+- **Learning from your swipes and edits.** When you swipe a reply away, or edit a phrase out, RP Maestro notes it. Phrases you keep rejecting (3 times or more) but never keep are learned and cleaned out too. You can see and remove them in the GM Screen.
+- **Clean endings.** The narrator is told never to close a reply with a meta choice question ("Does she stay or leave?"), and to stop naturally on dialogue or action instead. Such endings are also removed from past replies.
+- **Casting Oracle.** A bench of ready-made names, grounded in a chosen culture (modern English, modern French, historical French, European noir, grounded fantasy, grounded sci-fi), so new characters stop being called Vance, Voss or Elara.
+- **Slop radar.** Tracks repeated phrases, replies that always open the same way, theatrical endings and paragraph rhythm. It gives the narrator gentle, positive style nudges, and adds soft word bans when writing locally.
+- **Golden Turns.** Pin up to 3 replies you love (⭐) as style examples for the narrator.
+
+### Cloud, local, and staying up when things go wrong
+- **Per-chat mode.** A composer button switches a chat between **Cloud** and **Local Scene** (everything stays on your `llama-server`, handy for private scenes).
+- **Automatic failover.** If the cloud provider errors out, times out, or refuses (in English or French), the reply quietly continues on your local server.
+- **Slow or offline local server.** If `llama-server` is unreachable or too slow (for example because a game is using the GPU), it is paused for 10 minutes. Background jobs are skipped instead of piling up, and the story keeps going on the cloud. Once it is back, the Scribe catches up on the turns it missed.
+- **Optional backup server.** You can point RP Maestro at a second `llama-server` (for example on your Mac) that takes over the background jobs while the main one is paused.
+
+### Director controls
+- **`/cmd <instruction>`** in the composer: a one-time note to the narrator for the next reply (*"/cmd Have the guard notice the forged papers"*).
+- **`/spotlight <NPC>`**: give a character the focus for the next reply (also available as a 🎤 button on NPC cards).
+- **GM Screen** (a panel in the conversation) with four tabs you can read and edit:
+  - **Scene**: location, time, weather, who is present, inventory, lasting details;
+  - **Cast**: active NPCs and their agendas, the spare-name bench;
+  - **Memory**: consequence clocks, looming threats, off-screen events, key events (which you can mark as no longer true), Golden Turns;
+  - **Slop**: the radar, the active bans, and the phrases learned from your swipes.
+- Message buttons: **⭐ Pin Golden Turn** and **↻ Re-run Scribe**.
+
+English and French are detected automatically for each chat, so the briefing always matches the story's language. The interface itself is available in English and French.
+
+---
+
+## Installation
+
+**Requirements:** Node.js ≥ 22.15, Project Sigma v1.6.0+ (extension API 2.13), and optionally a `llama-server` and/or an OpenAI-compatible cloud subscription.
 
 ```bash
 npm install
 npm run build
-npm run lint:sigma
 npm test
-
-# Install into Project Sigma (mirrors dist/ as a real directory — never symlinks)
-npm run install:sigma
-# Or specify a custom Project Sigma extensions path:
-node scripts/install.mjs --target "/path/to/ProjectSigma/extensions/installed/rp-maestro"
+npm run install:sigma   # copies the extension into Project Sigma
 ```
 
-### Configure in Project Sigma
-1. Restart Project Sigma and enable **RP Maestro** in **Settings → Extensions**.
-2. In **Settings → Connections**, create a connection of kind **RP Maestro (NanoGPT + Linux Fallback)** with your primary cloud URL, API key, and model (e.g., `https://api.nano-gpt.com/api/subscription/v1`).
-3. In **Settings → Extensions → RP Maestro**, set your local `llama-server` URL (`http://127.0.0.1:8081/v1` or your LAN host), select your UI language (`Auto / English / Français`), pick your Showrunner profile, and toggle any modules you want active.
-4. Set your Project Sigma preset context limit to `>= 32k` so RP Maestro's strided history trimmer (`16k–24k`) controls prefix-cache-friendly trimming.
-5. Open the **GM Screen** panel in any conversation to inspect/edit scene state, clocks, NPC agendas, Golden Turns, and the Anti-Slop Radar.
+To install somewhere else: `node scripts/install.mjs --target "/path/to/ProjectSigma/extensions/installed/rp-maestro"`.
+
+> The extension is always **copied**, never symlinked: Project Sigma does not load symlinked extensions.
+
+### Setup in Project Sigma
+1. **Restart Project Sigma**, then enable **RP Maestro** in *Settings → Extensions*.
+2. In *Settings → Connections*, create a connection of type **RP Maestro (NanoGPT + Linux Fallback)** with your cloud URL, API key and model (e.g. `https://api.nano-gpt.com/api/subscription/v1`).
+3. In *Settings → Extensions → RP Maestro*, enter your `llama-server` URL and pick the modules you want.
+4. Set your Project Sigma preset's context size to **32k or more**. RP Maestro trims the history itself to its own budget (20k by default).
+5. Open the **GM Screen** in a conversation to watch it work.
+
+---
+
+## Settings at a glance
+
+| Setting | What it does |
+|---|---|
+| **Linux server URL** | Your main `llama-server` (Scribe, local scenes, failover). |
+| **Mac fallback URL** | Optional second `llama-server` that takes over background jobs when the main one is paused. Leave blank to disable. |
+| **Auto-Failover / Early Refusal Catcher** | Continue on the local server when the cloud errors out or refuses. |
+| **Direct Linux Scribe** | The Scribe calls `llama-server` directly (recommended). Turn off to use a Sigma connection profile instead. |
+| **Scribe / Showrunner profile** | Which connection those jobs use when they don't go straight to `llama-server`. A strong cloud model is a good choice for the Showrunner (one call every few turns). |
+| **Context budget** | How much history RP Maestro keeps in the prompt (20k by default). |
+| **Showrunner interval / Stagnation threshold** | How often the Showrunner runs (every 8 turns by default), and after how many turns without anything happening it steps in (6 by default). |
+| **Default culture pool** | Name style for the Casting Oracle. |
+| **Linux samplers** | Min-P, DRY, XTC and other samplers, applied only to replies written locally. |
+| **Modules** | Turn each part on or off: routing, Scribe, presence block, Casting Oracle, slop radar, Showrunner, history trimming, history de-slop, learning from swipes. |
+
+---
+
+## Good to know
+
+- **After updating the extension, restart Project Sigma.** Its server-side code is only loaded at startup.
+- **Using `presence-ledger`?** Turn off the *Presence / Epistemic Block* module so the location and present characters are not shown twice.
+- **Local server feels slow?** Make sure the model fits comfortably in memory. If something else (a game, another model) needs the same GPU or RAM, the server can slow to a crawl. RP Maestro will pause it and carry on, but answers stay fastest when it has room. Using a single slot (`-np 1`) on `llama-server` also saves memory: RP Maestro sends its requests one at a time anyway.
+- **Learning needs a little time.** Nothing is learned until you have rejected the same phrase about three times.
 
 ---
 
 ## Development
 
 ```bash
-npm run typecheck   # strict tsc --noEmit against Project Sigma API 2.13 types
-npm run build       # typecheck + zero-dependency ESM bundles -> dist/
-npm run lint:sigma  # Project Sigma official extension-kit linter
-npm test            # unit + live Project Sigma host & client harness tests
+npm run typecheck   # strict TypeScript check against the Project Sigma API types
+npm run build       # typecheck + bundles into dist/
+npm run lint:sigma  # Project Sigma's extension linter
+npm test            # unit tests + a real Project Sigma host test
 ```
+
+The code lives in `src/server` (prompt building, Scribe, Showrunner, routing, anti-slop), `src/client` (GM Screen, buttons, settings) and `src/shared` (types, word lists, translations). Everything RP Maestro stores sits in Project Sigma's own database, in tables prefixed `x_rp_maestro_`.
 
 ## License
 

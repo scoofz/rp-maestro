@@ -1,11 +1,19 @@
 import type { PromptMessage } from 'sigma-extensions';
-import { KNOWN_SLOP_PHRASES } from '../shared/slop-lists.ts';
+import {
+    buildTokenSet,
+    cleanMotifLabel,
+    foldText,
+    isNoisyMotif,
+    motifContentWords,
+} from '../shared/motif-filter.ts';
+import { KNOWN_SLOP_PHRASES, META_CHOICE_ENDING_RE } from '../shared/slop-lists.ts';
 
 /**
  * History de-slopping: the narrator imitates its own past replies, so clichés in the history
  * compound turn after turn. This rewrites ONLY the prompt copy of past assistant replies
  * (stored messages are never touched) by dropping narration that carries a known cliché.
  *
+ * Also drops a closing narrator choice question ("Does X do A or B?").
  * Never touched: user messages, system blocks, dialogue (anything quoted), and anything that
  * would leave a reply empty. Deterministic, so the prompt prefix stays cache-stable.
  */
@@ -23,6 +31,49 @@ export const DYNAMIC_SCRUB_RECENT_REPLIES = 6;
 const DIALOGUE_RE = /["“”«»]|^\s*[—–-]\s/;
 
 export const STATIC_SCRUB_PHRASES: readonly string[] = KNOWN_SLOP_PHRASES.filter((p) => !NOT_SCRUBBED.has(p));
+
+/** Deleting is harsher than resting a motif: a scrubbed dynamic ban needs this many style words beyond names/places. */
+const MIN_SCRUB_CONTENT_WORDS = 2;
+
+/**
+ * Auditor `dynamic_bans` safe to delete narration for: the cloud motif noise filter (syntax, contractions,
+ * bare article+noun like "the corridor"), plus at least 2 content words that are not actor names or
+ * words of the current location. Anything else would punch holes in the last turns.
+ */
+export function selectScrubbableBans(
+    bans: readonly string[],
+    suppressedBans: readonly string[],
+    actorNames: readonly string[],
+    location: string,
+): string[] {
+    const excluded = buildTokenSet([...actorNames, location]);
+    const suppressed = new Set(suppressedBans.map((b) => foldText(cleanMotifLabel(b))));
+    const out: string[] = [];
+    for (const raw of bans) {
+        const cleaned = cleanMotifLabel(raw);
+        const key = foldText(cleaned);
+        if (!key || suppressed.has(key) || isNoisyMotif(cleaned, false, excluded)) continue;
+        if (motifContentWords(cleaned).filter((w) => !excluded.has(w)).length < MIN_SCRUB_CONTENT_WORDS) continue;
+        out.push(cleaned);
+    }
+    return out;
+}
+
+/**
+ * Drops a closing narrator choice question ("Does she stay or go?") handed to the player.
+ * Quoted or dash-led dialogue is kept, and so is a reply that is nothing but the question.
+ */
+export function stripMetaChoiceEnding(text: string): string {
+    const trimmed = text.trimEnd();
+    const m = META_CHOICE_ENDING_RE.exec(trimmed);
+    if (!m) return text;
+    const lineStart = trimmed.lastIndexOf('\n', m.index) + 1;
+    // The question body cannot contain quote marks (regex); a dash-led line is French-style dialogue.
+    if (/^\s*[—–-]\s/.test(trimmed.slice(lineStart))) return text;
+    const lead = /^[.!?…»"”]/.exec(m[0])?.[0] ?? '';
+    const head = (trimmed.slice(0, m.index) + lead).trimEnd();
+    return head ? head : text;
+}
 
 /** Lowercase, apostrophes unified, punctuation to spaces, padded: phrase lookup is a plain substring test. */
 export function normalizeForMatch(text: string): string {
@@ -97,7 +148,7 @@ export function scrubHistory(
     return messages.map((m, i) => {
         if (m.role !== 'assistant' || typeof m.content !== 'string') return m;
         if (opts?.keepLastAssistant && i === lastIdx) return m;
-        const content = scrubText(m.content, recent.has(i) ? allPhrases : staticPhrases);
+        const content = stripMetaChoiceEnding(scrubText(m.content, recent.has(i) ? allPhrases : staticPhrases));
         return content === m.content ? m : { ...m, content };
     });
 }

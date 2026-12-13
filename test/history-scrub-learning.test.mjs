@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { loadTs } from './_load-ts.mjs';
 
-const { scrubText, scrubHistory, STATIC_SCRUB_PHRASES, DYNAMIC_SCRUB_RECENT_REPLIES } = await loadTs(
-    'src/server/history-scrub.ts',
-);
+const {
+    scrubText,
+    scrubHistory,
+    selectScrubbableBans,
+    stripMetaChoiceEnding,
+    STATIC_SCRUB_PHRASES,
+    DYNAMIC_SCRUB_RECENT_REPLIES,
+} = await loadTs('src/server/history-scrub.ts');
+const { THEATRICAL_ENDING_PATTERNS } = await loadTs('src/shared/slop-lists.ts');
 const { collectPairs, countPhrases, dedupeLearned, phraseNgrams, recordGenerated, replacePhraseStats, listLearnedPhrases, relearnChat } =
     await loadTs('src/server/swipe-learning.ts');
 const { migrations } = await loadTs('src/server/migrations.ts');
@@ -148,5 +154,40 @@ describe('learning storage (SQLite)', () => {
         relearnChat(db, 'c3', rows, digest);
         // Deduped to its shortest learned form (the 3-gram inside the 4-gram).
         assert.ok(listLearnedPhrases(db).includes('sparkling with mischief'), listLearnedPhrases(db).join(' | '));
+    });
+});
+
+describe('meta choice question endings', () => {
+    it('drops a closing narrator choice question (EN/FR)', () => {
+        assert.equal(stripMetaChoiceEnding('Mara pockets the coin. Does she follow him or stay at the bar?'), 'Mara pockets the coin.');
+        assert.equal(stripMetaChoiceEnding('Mara empoche la pièce. Va-t-elle le suivre ou rester au bar ?'), 'Mara empoche la pièce.');
+        assert.equal(stripMetaChoiceEnding('La porte grince. Est-ce qu’il entre ou fait demi-tour ?'), 'La porte grince.');
+    });
+
+    it('keeps in-world dialogue questions and question-only replies', () => {
+        for (const t of [
+            'Mara leans in. "Do you want the room or the stable?"',
+            'Mara se penche.\n— Veux-tu la chambre ou l’écurie ?',
+            'Does she follow him or stay at the bar?',
+            'Mara pockets the coin and waits.',
+        ]) assert.equal(stripMetaChoiceEnding(t), t);
+    });
+
+    it('is applied by scrubHistory and counted as a theatrical ending', () => {
+        const out = scrubHistory([{ role: 'assistant', content: 'Rain fell. Will he answer or walk away?' }], P, []);
+        assert.equal(out[0].content, 'Rain fell.');
+        assert.ok(THEATRICAL_ENDING_PATTERNS.some((re) => re.test('Rain fell. Will he answer or walk away?')));
+        assert.ok(!THEATRICAL_ENDING_PATTERNS.some((re) => re.test('Rain fell. "Will you answer or walk away?"')));
+    });
+});
+
+describe('selectScrubbableBans', () => {
+    it('drops syntax, bare article+noun, names and location words; keeps style motifs', () => {
+        const bans = ['the corridor', 'down the corridor', "she didn't", 'Mara Voss', 'Mara smiled', 'the dim corridor', 'dim corridor light', 'neon hummed overhead', 'sparkling with mischief'];
+        assert.deepEqual(
+            selectScrubbableBans(bans, ['sparkling with mischief'], ['Mara Voss', 'Player'], 'The Corridor, level 3'),
+            // 'dim corridor light' keeps 2 style words beyond the location word: a real repeated description.
+            ['dim corridor light', 'neon hummed overhead'],
+        );
     });
 });

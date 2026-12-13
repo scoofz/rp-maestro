@@ -99,6 +99,13 @@ export const KNOWN_SLOP_PHRASES: readonly string[] = [
 ];
 
 /**
+ * A narrator-voice choice question handed to the player as the closing line ("Does she stay or go?",
+ * « Va-t-elle rester ou partir ? »). Body excludes quote marks, so quoted dialogue never matches.
+ */
+export const META_CHOICE_ENDING_RE =
+    /(?:^|[.!?…»"”]\s+)(?:(?:does|do|did|will|would|should|could|can|is|are|was|were|has|have)\s+[^.!?\n"“”«»]{2,200}?\s+or\s+|(?:est-ce\s+qu['’e]|[\p{L}]+-(?:t-)?(?:il|elle|ils|elles|on|tu|vous)\b)[^.!?\n"“”«»]{2,200}?\s+ou\s+)[^.!?\n"“”«»]{1,160}\s?\?\s*$/iu;
+
+/**
  * Patterns detecting theatrical / melodramatic AI wrap-up endings
  * (used by Cadence Auditor to count ending_streak).
  */
@@ -110,6 +117,7 @@ export const THEATRICAL_ENDING_PATTERNS: readonly RegExp[] = [
     /(?:somewhere\s+in\s+the\s+(?:shadows|distance|dark))[^.!?\n]{10,160}[.!?]\s*$/i,
     /(?:little\s+did\s+\w+\s+know)[^.!?\n]{10,160}[.!?]\s*$/i,
     /(?:what\s+(?:comes|happens)\s+next|que\s+vas-tu\s+faire|qu['’]allez-vous\s+faire)\s*\?\s*$/i,
+    META_CHOICE_ENDING_RE,
 ];
 
 /**

@@ -294,7 +294,7 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
         assert.ok(joined.includes('<style_anchors>'));
         assert.ok(joined.includes('<gm_context>'));
         assert.ok(joined.includes('Passive GM reference only'));
-        assert.ok(joined.includes('ask at most ONE direct question'));
+        assert.ok(joined.includes('never end with a meta choice question'));
         assert.ok(joined.includes('Immediate director cue (for THIS turn only): Have Nora spot the wet footprints by the doorway.'));
         assert.ok(joined.includes('Current scene:'));
         assert.ok(joined.includes('Naming rule (if ANY new unnamed extra/reporter/bystander is named'));

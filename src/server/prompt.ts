@@ -13,6 +13,13 @@ import {
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
 import { STOPWORDS } from '../shared/slop-lists.ts';
 import { scrubHistory, STATIC_SCRUB_PHRASES } from './history-scrub.ts';
+import {
+    buildTokenSet,
+    cleanMotifLabel,
+    foldText,
+    isNoisyMotif,
+    tokenizeKeywords,
+} from '../shared/motif-filter.ts';
 import type {
     BeatRow,
     CastNpcRow,
@@ -64,15 +71,11 @@ const MAX_DISPLAYED_SCARS = 5;
 const MAX_CLOUD_REST_MOTIFS = 4;
 const LANG_DETECT_WINDOW = 8;
 
-const CONTRACTION_RE =
-    /\b(?:doesn['’]t|didn['’]t|don['’]t|can['’]t|won['’]t|wasn['’]t|weren['’]t|isn['’]t|aren['’]t|haven['’]t|hasn['’]t|wouldn['’]t|couldn['’]t|shouldn['’]t|it['’]s|that['’]s|there['’]s|he['’]s|she['’]s|they['’]re|we['’]re|i['’]m|you['’]re|n['’]est|n['’]a|qu['’]il|qu['’]elle|d['’]un|d['’]une)\b/i;
-const BARE_ARTICLE_NOUN_RE =
-    /^(?:the|a|an|this|that|these|those|le|la|les|un|une|des)\s+[a-z\u00C0-\u017F'-]+$/i;
 
 const PASSIVE_HEADER_EN =
-    'Passive GM reference only — do NOT recite it or use every item. Play ONE beat, ask at most ONE direct question (then STOP and let the user respond — never chain multiple questions or act/decide for the user), stay concise, and end cleanly.';
+    'Passive GM reference only — do NOT recite it or use every item. Play ONE beat, never end with a meta choice question ("Does X do A or B?"); stop naturally on in-world dialogue or action and let the user respond — never chain questions or act/decide for the user. Stay concise.';
 const PASSIVE_HEADER_FR =
-    'Référence passive du MJ uniquement — ne la récite pas et n\'essaie pas de tout utiliser. Ne joue qu\'UN seul temps dramatique, ne pose qu\'UNE question directe maximum (puis ARRÊTE-TOI pour laisser le joueur répondre — n\'enchaîne jamais plusieurs questions et ne joue pas les décisions du joueur), reste concis et termine proprement.';
+    'Référence passive du MJ uniquement — ne la récite pas et n\'essaie pas de tout utiliser. Ne joue qu\'UN seul temps dramatique, ne termine jamais par une question de choix méta (« X fait-il A ou B ? ») ; arrête-toi naturellement sur une réplique ou une action dans l\'univers et laisse le joueur répondre — n\'enchaîne jamais les questions et ne joue pas les décisions du joueur. Reste concis.';
 
 function resolveVersionedPsychology(
     npc: CastNpcRow,
@@ -120,26 +123,6 @@ function resolveVersionedPsychology(
         hidden_motive: npc.hidden_motive,
         epistemic_blindspot: npc.epistemic_blindspot,
     };
-}
-
-function foldText(input: string): string {
-    return String(input || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase();
-}
-
-function tokenizeKeywords(text: string): string[] {
-    const folded = foldText(text);
-    const words = folded.match(/[a-z0-9]{3,}/g) ?? [];
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const w of words) {
-        if (STOPWORDS.has(w) || seen.has(w)) continue;
-        seen.add(w);
-        out.push(w);
-    }
-    return out;
 }
 
 function actorMatchesName(actor: string, targetName: string): boolean {
@@ -321,13 +304,6 @@ export function renderArchive(sceneSummaries: BeatRow[], chatLang: ChatLang = 'e
     return lines.join('\n');
 }
 
-function cleanMotifLabel(raw: string): string {
-    return String(raw || '')
-        .replace(/^[\s*_"'«»`.,;:—–\-()[\]]+|[\s*_"'«»`.,;:—–\-()[\]]+$/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
-
 function escapeRegExp(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -423,12 +399,7 @@ export function selectCloudRestMotifs(
     const suppressedSet = new Set(
         (suppressedBans ?? []).map((b) => foldText(cleanMotifLabel(b))).filter(Boolean),
     );
-    const actorTokenSet = new Set<string>();
-    for (const name of actorNames) {
-        for (const tok of tokenizeKeywords(name)) {
-            actorTokenSet.add(tok);
-        }
-    }
+    const actorTokenSet = buildTokenSet(actorNames);
 
     const ngramCounts = new Map<string, number>();
     for (const ng of slopState.repeated_ngrams ?? []) {
@@ -442,18 +413,6 @@ export function selectCloudRestMotifs(
         if (key) microTropeSet.add(key);
     }
 
-    const isNoisyMotif = (cleaned: string, allowBareArticleNoun: boolean): boolean => {
-        if (cleaned.length < 4) return true;
-        if (CONTRACTION_RE.test(cleaned)) return true;
-        if (!allowBareArticleNoun && BARE_ARTICLE_NOUN_RE.test(cleaned)) return true;
-
-        // Strip English possessive `'s` before extracting content tokens
-        const dePossessed = cleaned.replace(/['’]s\b/gi, '');
-        const contentWords = tokenizeKeywords(dePossessed);
-        if (contentWords.length === 0) return true;
-        if (actorTokenSet.size > 0 && contentWords.every((w) => actorTokenSet.has(w))) return true;
-        return false;
-    };
 
     const chosen: string[] = [];
     const seenKeys = new Set<string>();
@@ -463,7 +422,7 @@ export function selectCloudRestMotifs(
         const cleaned = cleanMotifLabel(raw);
         const key = foldText(cleaned);
         if (!key || suppressedSet.has(key) || seenKeys.has(key)) return;
-        if (!isUserExplicit && isNoisyMotif(cleaned, allowBareArticleNoun)) return;
+        if (!isUserExplicit && isNoisyMotif(cleaned, allowBareArticleNoun, actorTokenSet)) return;
         if (isUserExplicit && cleaned.length < 3) return;
         seenKeys.add(key);
         chosen.push(cleaned);

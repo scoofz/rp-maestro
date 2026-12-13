@@ -30,6 +30,7 @@ import { registerPromptPipeline } from './prompt.ts';
 import { registerMaestroRoutes } from './routes.ts';
 import { createScribeEngine } from './scribe.ts';
 import { createShowrunnerEngine } from './showrunner.ts';
+import { selectScrubbableBans } from './history-scrub.ts';
 import { analyzeSlopAndCadence } from './slop-auditor.ts';
 import { listLearnedPhrases, recordGenerated, relearnChat } from './swipe-learning.ts';
 
@@ -146,13 +147,23 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         getPendingDirective: (db, chatId) => getChatSlot(ctx, db, chatId).pendingDirective ?? null,
         getChatCultureExplicit: (db, chatId) => getChatSlot(ctx, db, chatId).culturePool ?? null,
         getScrubPhrases: (db, chatId) => {
-            const settings = readSettings(db);
-            const suppressed = new Set(
-                (getChatSlot(ctx, db, chatId).suppressedBans ?? []).map((s) => s.toLowerCase()),
-            );
-            const recent = settings.enableSlopAuditor
-                ? (stateAsOf(ctx, db, chatId)?.slop_state.dynamic_bans ?? []).filter((b) => !suppressed.has(b.toLowerCase()))
-                : [];
+            const snap = stateAsOf(ctx, db, chatId);
+            let recent: string[] = [];
+            if (snap && readSettings(db).enableSlopAuditor) {
+                const names = ctx.prompt.names(db, chatId);
+                const actorNames = [
+                    ...snap.scene.present_actors,
+                    ...listCast(db, chatId).map((c) => c.name),
+                    names?.charName ?? '',
+                    names?.userName ?? '',
+                ];
+                recent = selectScrubbableBans(
+                    snap.slop_state.dynamic_bans ?? [],
+                    getChatSlot(ctx, db, chatId).suppressedBans ?? [],
+                    actorNames,
+                    snap.scene.location ?? '',
+                );
+            }
             return { learned: learnedFor(db, chatId), recent };
         },
     });
