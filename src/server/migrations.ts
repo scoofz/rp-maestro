@@ -133,4 +133,27 @@ export const migrations: ReadonlyArray<string | ((db: Database) => void)> = [
             // FTS5 unavailable in this SQLite build; searchBeats falls back to JS token-overlap scoring.
         }
     },
+
+    // Migration 2: swipe/edit learning (generated texts seen at reply.final + per-chat phrase stats)
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.generated} (
+        chat_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, digest),
+        FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS ${TABLES.phraseStats} (
+        chat_id TEXT NOT NULL,
+        phrase TEXT NOT NULL,
+        rejected INTEGER NOT NULL,
+        kept INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, phrase),
+        FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS x_rp_maestro_phrase_stats_phrase_idx ON ${TABLES.phraseStats}(phrase);
+    `,
 ];

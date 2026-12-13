@@ -171,6 +171,18 @@ export function registerSettings(
                         >
                         <span class="settings-hint">${esc(tr('set.linuxModel.hint'))}</span>
                     </div>
+                    <div class="settings-row">
+                        <label for="rpm-set-macFallbackUrl">${esc(tr('set.macFallbackUrl.label'))}</label>
+                        <input
+                            id="rpm-set-macFallbackUrl"
+                            type="text"
+                            class="glass-input"
+                            data-rpm-text="macFallbackUrl"
+                            placeholder="${esc(tr('set.macFallbackUrl.placeholder'))}"
+                            value="${esc(getStr(ctx, 'macFallbackUrl'))}"
+                        >
+                        <span class="settings-hint">${esc(tr('set.macFallbackUrl.hint'))}</span>
+                    </div>
                     ${renderSwitchRow(
                         ctx,
                         'autoFailover',
@@ -315,6 +327,20 @@ export function registerSettings(
                         tr('set.mod.trim.label'),
                         tr('set.mod.trim.hint'),
                         getBool(ctx, 'enableHistoryTrim'),
+                    )}
+                    ${renderSwitchRow(
+                        ctx,
+                        'enableHistoryScrub',
+                        tr('set.mod.scrub.label'),
+                        tr('set.mod.scrub.hint'),
+                        getBool(ctx, 'enableHistoryScrub'),
+                    )}
+                    ${renderSwitchRow(
+                        ctx,
+                        'enableSwipeLearning',
+                        tr('set.mod.learn.label'),
+                        tr('set.mod.learn.hint'),
+                        getBool(ctx, 'enableSwipeLearning'),
                     )}
                 </section>
             </div>

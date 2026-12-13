@@ -15,6 +15,7 @@ import {
 } from '../shared/types.ts';
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
+import { callLocalWithMacFallback, LinuxBenchedError } from './local-route.ts';
 
 export interface ShowrunnerDeps {
     getSettings(db: Database): MaestroSettings;
@@ -917,6 +918,8 @@ export async function callDirectLinuxShowrunner(
         onProgress?: (note: string) => void;
         timeoutMs?: number;
         firstTokenTimeoutMs?: number;
+        /** Rethrow first-token stalls (any tier) instead of retrying Tier 1: lets the caller switch endpoints. */
+        stallIsFatal?: boolean;
     },
 ): Promise<string> {
     const endpoint = normalizeChatCompletionsUrl(linuxUrl);
@@ -1029,7 +1032,7 @@ export async function callDirectLinuxShowrunner(
                             telemetry.phase = 'streaming';
                             opts?.onProgress?.('Showrunner : préfill en cours…');
                             const firstTokenBudget =
-                                tier === 0
+                                tier === 0 || opts?.stallIsFatal
                                     ? (opts?.firstTokenTimeoutMs ?? FIRST_TOKEN_STALL_TIMEOUT_MS)
                                     : null;
                             try {
@@ -1048,6 +1051,7 @@ export async function callDirectLinuxShowrunner(
                                 if (
                                     streamErr instanceof FirstTokenStallError &&
                                     tier === 0 &&
+                                    !opts?.stallIsFatal &&
                                     !signal?.aborted &&
                                     !telemetry.timedOut
                                 ) {
@@ -1262,6 +1266,21 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
         let rawOutput = '';
         let usedDirectLinux = false;
 
+        const callLocal = async (msgs: PromptMessage[], forceJsonObject: boolean): Promise<string> => {
+            const routed = await callLocalWithMacFallback(
+                settings.linuxUrl,
+                settings.macFallbackUrl,
+                (url, budget) =>
+                    callDirectLinuxShowrunner(url, settings.linuxModel, msgs, signal, {
+                        forceJsonObject,
+                        ...budget,
+                        onProgress: opts?.onProgress,
+                    }),
+                signal,
+                opts?.onProgress,
+            );
+            return routed.content;
+        };
         const callOnce = async (msgs: PromptMessage[], forceJsonObject = false): Promise<string> => {
             if (settings.showrunnerProfile) {
                 try {
@@ -1281,26 +1300,14 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
                     if (signal?.aborted) return '';
                     if (settings.linuxUrl.trim()) {
                         usedDirectLinux = true;
-                        return callDirectLinuxShowrunner(
-                            settings.linuxUrl,
-                            settings.linuxModel,
-                            msgs,
-                            signal,
-                            { forceJsonObject, onProgress: opts?.onProgress },
-                        );
+                        return callLocal(msgs, forceJsonObject);
                     }
                     throw err;
                 }
             }
             if (settings.linuxUrl.trim()) {
                 usedDirectLinux = true;
-                return callDirectLinuxShowrunner(
-                    settings.linuxUrl,
-                    settings.linuxModel,
-                    msgs,
-                    signal,
-                    { forceJsonObject, onProgress: opts?.onProgress },
-                );
+                return callLocal(msgs, forceJsonObject);
             }
             const answer = await ctx.llm.chat(
                 db,
@@ -1320,6 +1327,10 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
             rawOutput = await callOnce(messages, false);
         } catch (err) {
             if (signal?.aborted) return false;
+            if (err instanceof LinuxBenchedError) {
+                opts?.onProgress?.(err.message);
+                return false;
+            }
             if (err instanceof EmptyCompletionError) {
                 firstErr = err;
                 rawOutput = '';
@@ -1340,13 +1351,7 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
             ];
             try {
                 if (usedDirectLinux && settings.linuxUrl.trim()) {
-                    rawOutput = await callDirectLinuxShowrunner(
-                        settings.linuxUrl,
-                        settings.linuxModel,
-                        retryMessages,
-                        signal,
-                        { forceJsonObject: true, onProgress: opts?.onProgress },
-                    );
+                    rawOutput = await callLocal(retryMessages, true);
                 } else {
                     rawOutput = await callOnce(retryMessages, true);
                 }

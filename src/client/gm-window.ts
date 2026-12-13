@@ -721,6 +721,25 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
                 }
 
                 <div class="rpm-card">
+                    <h5 class="rpm-card-title">${esc(tr('slop.learnedTitle', { count: (s.learnedPhrases ?? []).length }))}</h5>
+                    ${
+                        (s.learnedPhrases ?? []).length
+                            ? `<div class="rpm-chip-row">
+                                ${(s.learnedPhrases ?? [])
+                                    .map(
+                                        (phrase) => `
+                                    <span class="rpm-chip is-ban">
+                                        ${esc(phrase)}
+                                        <button type="button" class="rpm-chip-btn" data-rpm-ban-remove="${esc(phrase)}" title="${esc(tr('slop.banRemoveTitle'))}">×</button>
+                                    </span>`,
+                                    )
+                                    .join('')}
+                            </div>`
+                            : `<p class="rpm-empty-note">${esc(tr('slop.learnedEmpty'))}</p>`
+                    }
+                </div>
+
+                <div class="rpm-card">
                     <h5 class="rpm-card-title">${esc(tr('slop.bansTitle', { count: activeBans.length }))}</h5>
                     ${
                         activeBans.length

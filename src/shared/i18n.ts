@@ -247,6 +247,10 @@ const EN = {
     'set.linuxModel.placeholder': 'Blank = active model loaded by llama-server',
     'set.linuxModel.hint':
         'Leave empty to use whatever model is currently loaded on llama-server.',
+    'set.macFallbackUrl.label': 'Mac fallback URL (llama-server, optional)',
+    'set.macFallbackUrl.placeholder': 'http://127.0.0.1:8082/v1',
+    'set.macFallbackUrl.hint':
+        'Scribe & Showrunner switch here for 10 min when the Linux server is unreachable or too slow (no first token within 40s). Run the same model. Blank = disabled.',
     'set.autoFailover.label': 'Auto-Failover to Linux',
     'set.autoFailover.hint':
         'Automatically fails over to Linux llama-server on NanoGPT HTTP 429/5xx, timeout, or network failure.',
@@ -302,6 +306,14 @@ const EN = {
     'set.mod.trim.label': 'Strided History Trimming',
     'set.mod.trim.hint':
         'Trims oldest turns in 4-turn strides to fit the budget while maximizing KV prefix cache hits.',
+    'set.mod.scrub.label': 'History De-Slop',
+    'set.mod.scrub.hint':
+        'Removes cliché narration from past assistant replies in the prompt copy only (stored messages untouched), so the narrator stops imitating its own slop. Dialogue and your messages are never touched.',
+    'set.mod.learn.label': 'Learn From Swipes & Edits',
+    'set.mod.learn.hint':
+        'Phrases that keep appearing in swipes you reject or text you edit out (but not in what you keep) are learned and de-slopped from history.',
+    'slop.learnedTitle': 'Learned from your swipes & edits ({count})',
+    'slop.learnedEmpty': 'Nothing learned yet: keep swiping and editing, phrases appear after 3 rejections.',
 } as const;
 
 export type I18nKey = keyof typeof EN;
@@ -552,6 +564,10 @@ const FR: Record<I18nKey, string> = {
     'set.linuxModel.placeholder': 'Vide = modèle actif sur llama-server',
     'set.linuxModel.hint':
         'Laissez vide pour utiliser directement le modèle actuellement chargé par llama-server.',
+    'set.macFallbackUrl.label': 'URL de secours Mac (llama-server, optionnel)',
+    'set.macFallbackUrl.placeholder': 'http://127.0.0.1:8082/v1',
+    'set.macFallbackUrl.hint':
+        'Le Scribe et le Showrunner basculent ici pendant 10 min quand le serveur Linux est injoignable ou trop lent (aucun token en 40 s). Faites tourner le même modèle. Vide = désactivé.',
     'set.autoFailover.label': 'Auto-Failover vers Linux',
     'set.autoFailover.hint':
         'Bascule automatiquement vers Linux en cas d’erreur HTTP 429/5xx, timeout ou coupure réseau sur NanoGPT.',
@@ -608,6 +624,14 @@ const FR: Record<I18nKey, string> = {
     'set.mod.trim.label': 'Trim d’historique par paliers',
     'set.mod.trim.hint':
         'Élague l’historique par blocs de 4 tours pour rester dans le budget tout en maximisant le cache KV.',
+    'set.mod.scrub.label': 'Nettoyage anti-slop de l’historique',
+    'set.mod.scrub.hint':
+        'Retire la narration clichée des anciennes réponses dans la copie envoyée au modèle uniquement (messages stockés intacts), pour que le narrateur cesse d’imiter son propre slop. Les dialogues et vos messages ne sont jamais touchés.',
+    'set.mod.learn.label': 'Apprendre des swipes et éditions',
+    'set.mod.learn.hint':
+        'Les tournures qui reviennent dans les swipes que vous rejetez ou le texte que vous supprimez en éditant (mais pas dans ce que vous gardez) sont apprises et nettoyées de l’historique.',
+    'slop.learnedTitle': 'Appris de vos swipes et éditions ({count})',
+    'slop.learnedEmpty': 'Rien d’appris pour l’instant : continuez à swiper et éditer, une tournure apparaît après 3 rejets.',
 };
 
 export function resolveUiLang(setting: unknown): UiLang {

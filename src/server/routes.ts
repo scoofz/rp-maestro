@@ -37,6 +37,7 @@ import {
 } from './db.ts';
 
 export interface RouteDeps {
+    getLearnedPhrases(db: Database, chatId: string): string[];
     getLastRoute(chatId: string): RouteInfo | null;
     enqueueScribe(db: Database, chatId: string, opts?: { force?: boolean; targetSeq?: number }): void;
     enqueueShowrunner(db: Database, chatId: string, opts?: { force?: boolean }): void;
@@ -122,6 +123,7 @@ export function registerMaestroRoutes(
             cast,
             goldenTurns,
             fronts,
+            learnedPhrases: deps.getLearnedPhrases(req.db, chatId),
         };
         res.json(payload);
     });

@@ -17,6 +17,7 @@ export interface MaestroSettings {
     uiLanguage: UiLanguageSetting;
     linuxUrl: string;
     linuxModel: string;
+    macFallbackUrl: string;
     autoFailover: boolean;
     refusalCatch: boolean;
     scribeUseDirectLinux: boolean;
@@ -33,6 +34,8 @@ export interface MaestroSettings {
     enableSlopAuditor: boolean;
     enableShowrunner: boolean;
     enableHistoryTrim: boolean;
+    enableHistoryScrub: boolean;
+    enableSwipeLearning: boolean;
     localMinP: number;
     localDryMultiplier: number;
     localDryBase: number;
@@ -309,6 +312,8 @@ export interface MaestroChatStatePayload {
     cast: CastNpcRow[];
     goldenTurns: GoldenTurnRow[];
     fronts: FrontsRow | null;
+    /** Phrases learned from the user's swipes/edits, minus this chat's suppressed bans. */
+    learnedPhrases: string[];
 }
 
 export function createEmptySceneState(): SceneState {

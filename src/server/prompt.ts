@@ -12,6 +12,7 @@ import {
 } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
 import { STOPWORDS } from '../shared/slop-lists.ts';
+import { scrubHistory, STATIC_SCRUB_PHRASES } from './history-scrub.ts';
 import type {
     BeatRow,
     CastNpcRow,
@@ -37,6 +38,8 @@ export interface PromptPipelineDeps {
     getLatestUserMessage(db: Database, chatId: string, upToSeq?: number): string;
     getPendingDirective?(db: Database, chatId: string): { text: string; createdAt: number } | null;
     getChatCultureExplicit?(db: Database, chatId: string): CulturePoolId | null;
+    /** Extra history de-slop phrases: `learned` (stable, whole history) and `recent` (per-turn bans, newest replies only). */
+    getScrubPhrases?(db: Database, chatId: string): { learned: string[]; recent: string[] };
 }
 
 export interface RenderGmContextInput {
@@ -958,13 +961,23 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
         buildGmContextText(db, chatId, lastSeq),
     );
 
-    // Strided history trimming in `prompt.final` (priority -50 runs after other prompt hooks)
+    // History de-slop then strided trimming in `prompt.final` (priority -50 runs after other prompt hooks)
     ctx.hooks.add(
         'prompt.final',
         (messages, facts) => {
             const settings = deps.getSettings(facts.db);
-            if (!settings.enableHistoryTrim) return messages;
-            return trimHistoryStrided(messages, settings.contextBudgetTokens, {
+            let out = messages;
+            if (settings.enableHistoryScrub) {
+                const extra =
+                    facts.chatId && deps.getScrubPhrases
+                        ? deps.getScrubPhrases(facts.db, facts.chatId)
+                        : { learned: [], recent: [] };
+                out = scrubHistory(out, [...STATIC_SCRUB_PHRASES, ...extra.learned], extra.recent, {
+                    keepLastAssistant: facts.trigger === 'continue',
+                });
+            }
+            if (!settings.enableHistoryTrim) return out;
+            return trimHistoryStrided(out, settings.contextBudgetTokens, {
                 minVerbatimTurns: MIN_VERBATIM_TURNS,
                 stride: HISTORY_TRIM_STRIDE,
             });

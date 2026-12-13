@@ -31,11 +31,17 @@ import { registerMaestroRoutes } from './routes.ts';
 import { createScribeEngine } from './scribe.ts';
 import { createShowrunnerEngine } from './showrunner.ts';
 import { analyzeSlopAndCadence } from './slop-auditor.ts';
+import { listLearnedPhrases, recordGenerated, relearnChat } from './swipe-learning.ts';
 
 export { migrations };
 
 export function register(router: ExtensionRouter, ctx: ServerContext): void {
     const readSettings = (db: Database) => getSettings(ctx, db);
+    const learnedFor = (db: Database, chatId: string): string[] => {
+        if (!readSettings(db).enableSwipeLearning) return [];
+        const suppressed = new Set((getChatSlot(ctx, db, chatId).suppressedBans ?? []).map((s) => s.toLowerCase()));
+        return listLearnedPhrases(db).filter((p) => !suppressed.has(p));
+    };
     const detectLang = (db: Database, chatId: string): ChatLang => {
         const timeline = getActiveTimeline(ctx, db, chatId);
         return detectChatLanguage(
@@ -139,10 +145,31 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         getLatestUserMessage: (db, chatId, upToSeq) => getLatestUserMessage(ctx, db, chatId, upToSeq),
         getPendingDirective: (db, chatId) => getChatSlot(ctx, db, chatId).pendingDirective ?? null,
         getChatCultureExplicit: (db, chatId) => getChatSlot(ctx, db, chatId).culturePool ?? null,
+        getScrubPhrases: (db, chatId) => {
+            const settings = readSettings(db);
+            const suppressed = new Set(
+                (getChatSlot(ctx, db, chatId).suppressedBans ?? []).map((s) => s.toLowerCase()),
+            );
+            const recent = settings.enableSlopAuditor
+                ? (stateAsOf(ctx, db, chatId)?.slop_state.dynamic_bans ?? []).filter((b) => !suppressed.has(b.toLowerCase()))
+                : [];
+            return { learned: learnedFor(db, chatId), recent };
+        },
     });
 
     // 4b. Auto-clear one-shot pendingDirective after a completed chat reply
     ctx.hooks.add('reply.final', (text, facts) => {
+        // Remember what was generated, so a later user edit can be diffed against it.
+        if (facts.surface === 'chat' && facts.chatId && !facts.interrupted && facts.mode !== 'continue') {
+            try {
+                const generated = text.trim();
+                if (generated && readSettings(facts.db).enableSwipeLearning) {
+                    recordGenerated(facts.db, facts.chatId, ctx.messages.digest(generated), generated);
+                }
+            } catch {
+                // Never block reply delivery on learning storage
+            }
+        }
         if (facts.surface === 'chat' && facts.chatId && !facts.interrupted) {
             try {
                 const slot = getChatSlot(ctx, facts.db, facts.chatId);
@@ -203,6 +230,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
     // 6. REST API Routes (/api/ext/rp-maestro/...)
     registerMaestroRoutes(router, ctx, {
         getLastRoute: (chatId) => adapterHandle.getLastRoute(chatId),
+        getLearnedPhrases: learnedFor,
         enqueueScribe: (db, chatId, opts) => scribeEngine.enqueueScribe(db, chatId, opts),
         enqueueShowrunner: (db, chatId, opts) => showrunnerEngine.enqueueShowrunner(db, chatId, opts),
     });
@@ -238,6 +266,16 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
 
         if (!chatsToCheck.size) return;
         const settings = readSettings(db);
+        if (settings.enableSwipeLearning) {
+            for (const chatId of chatsToCheck) {
+                try {
+                    const rows = ctx.stores.chats.listMessageRows(db, chatId) as Array<{ seq: number; msg: Message }>;
+                    relearnChat(db, chatId, rows, (t) => ctx.messages.digest(t.trim()));
+                } catch {
+                    // Learning is best-effort; never disrupt the change feed
+                }
+            }
+        }
         if (!settings.enableScribe && !settings.enableSlopAuditor) return;
 
         for (const chatId of chatsToCheck) {

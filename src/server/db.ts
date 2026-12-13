@@ -82,6 +82,7 @@ export function getSettings(ctx: ServerContext, db: Database): MaestroSettings {
         uiLanguage: coerceUiLanguage(read('uiLanguage'), DEFAULT_SETTINGS.uiLanguage),
         linuxUrl: String(read('linuxUrl') || DEFAULT_SETTINGS.linuxUrl).trim(),
         linuxModel: String(read('linuxModel') ?? DEFAULT_SETTINGS.linuxModel).trim(),
+        macFallbackUrl: String(read('macFallbackUrl') ?? '').trim(),
         autoFailover: coerceBool(read('autoFailover'), DEFAULT_SETTINGS.autoFailover),
         refusalCatch: coerceBool(read('refusalCatch'), DEFAULT_SETTINGS.refusalCatch),
         scribeUseDirectLinux: coerceBool(
@@ -122,6 +123,8 @@ export function getSettings(ctx: ServerContext, db: Database): MaestroSettings {
         enableSlopAuditor: coerceBool(read('enableSlopAuditor'), DEFAULT_SETTINGS.enableSlopAuditor),
         enableShowrunner: coerceBool(read('enableShowrunner'), DEFAULT_SETTINGS.enableShowrunner),
         enableHistoryTrim: coerceBool(read('enableHistoryTrim'), DEFAULT_SETTINGS.enableHistoryTrim),
+        enableHistoryScrub: coerceBool(read('enableHistoryScrub'), DEFAULT_SETTINGS.enableHistoryScrub),
+        enableSwipeLearning: coerceBool(read('enableSwipeLearning'), DEFAULT_SETTINGS.enableSwipeLearning),
         localMinP: coerceNum(read('localMinP'), DEFAULT_SETTINGS.localMinP, 0, 1),
         localDryMultiplier: coerceNum(
             read('localDryMultiplier'),

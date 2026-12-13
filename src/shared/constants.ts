@@ -16,6 +16,8 @@ export const TABLES = {
     cast: 'x_rp_maestro_cast',
     goldenTurns: 'x_rp_maestro_golden_turns',
     fronts: 'x_rp_maestro_fronts',
+    generated: 'x_rp_maestro_generated',
+    phraseStats: 'x_rp_maestro_phrase_stats',
 } as const;
 
 export const ROUTES = {
@@ -51,6 +53,7 @@ export const SETTING_KEYS = [
     'uiLanguage',
     'linuxUrl',
     'linuxModel',
+    'macFallbackUrl',
     'autoFailover',
     'refusalCatch',
     'scribeUseDirectLinux',
@@ -67,6 +70,8 @@ export const SETTING_KEYS = [
     'enableSlopAuditor',
     'enableShowrunner',
     'enableHistoryTrim',
+    'enableHistoryScrub',
+    'enableSwipeLearning',
     'localMinP',
     'localDryMultiplier',
     'localDryBase',
@@ -82,6 +87,7 @@ export const DEFAULT_SETTINGS: Readonly<MaestroSettings> = {
     uiLanguage: 'auto',
     linuxUrl: DEFAULT_LINUX_URL,
     linuxModel: '',
+    macFallbackUrl: '',
     autoFailover: true,
     refusalCatch: true,
     scribeUseDirectLinux: true,
@@ -98,6 +104,8 @@ export const DEFAULT_SETTINGS: Readonly<MaestroSettings> = {
     enableSlopAuditor: true,
     enableShowrunner: true,
     enableHistoryTrim: true,
+    enableHistoryScrub: true,
+    enableSwipeLearning: true,
     localMinP: 0.06,
     localDryMultiplier: 0.8,
     localDryBase: 1.75,

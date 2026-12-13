@@ -1,0 +1,85 @@
+/**
+ * Routes Scribe/Showrunner local calls between the Linux llama-server and an optional Mac fallback.
+ * The Linux box is shared (games on the same GPU crush prompt eval), so when it is unreachable or
+ * gives no first token in time, it is benched for a cooldown and the Mac serves the same model.
+ */
+
+export const LINUX_FIRST_TOKEN_BUDGET_MS = 40_000;
+export const LINUX_BENCH_COOLDOWN_MS = 10 * 60_000;
+
+// ponytail: in-memory, per server process; resets on Sigma restart (first call re-probes Linux).
+const benchedUntil = new Map<string, number>();
+
+export interface LocalCallTarget {
+    url: string;
+    viaMac: boolean;
+}
+
+export type LocalCall = (
+    url: string,
+    budget: { firstTokenTimeoutMs?: number; stallIsFatal?: boolean },
+) => Promise<string>;
+
+/** Unreachable, refused, timed out or stalled before the first token: the Linux box, not the prompt, is at fault. */
+export function isLinuxUnavailableError(err: unknown): boolean {
+    if (!(err instanceof Error)) return false;
+    if (err.name === 'FirstTokenStallError') return true;
+    return /timed out|fetch failed|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|first token/i.test(err.message);
+}
+
+export function isLinuxBenched(linuxUrl: string, now = Date.now()): boolean {
+    return (benchedUntil.get(linuxUrl) ?? 0) > now;
+}
+
+/** Thrown instantly while Linux is benched and no Mac fallback exists: skip the job instead of queueing it. */
+export class LinuxBenchedError extends Error {
+    constructor(until: number) {
+        super(`Linux server paused until ${new Date(until).toLocaleTimeString()} (slow or unreachable); job skipped`);
+        this.name = 'LinuxBenchedError';
+    }
+}
+
+function bench(linuxUrl: string, now: number): void {
+    benchedUntil.set(linuxUrl, now + LINUX_BENCH_COOLDOWN_MS);
+}
+
+export function resetLocalRoute(): void {
+    benchedUntil.clear();
+}
+
+export async function callLocalWithMacFallback(
+    linuxUrl: string,
+    macUrl: string,
+    call: LocalCall,
+    signal?: AbortSignal,
+    onSwitch?: (note: string) => void,
+    now: () => number = Date.now,
+): Promise<{ content: string; target: LocalCallTarget }> {
+    const linux = linuxUrl.trim();
+    const mac = macUrl.trim();
+    if (!mac) {
+        // No fallback: keep the normal budgets (a slow Linux may still finish), but stop piling jobs on a sick box.
+        if (isLinuxBenched(linux, now())) throw new LinuxBenchedError(benchedUntil.get(linux)!);
+        try {
+            return { content: await call(linux, {}), target: { url: linux, viaMac: false } };
+        } catch (err) {
+            if (!signal?.aborted && isLinuxUnavailableError(err)) bench(linux, now());
+            throw err;
+        }
+    }
+    if (!linux || isLinuxBenched(linux, now())) {
+        return { content: await call(mac, {}), target: { url: mac, viaMac: true } };
+    }
+    try {
+        const content = await call(linux, {
+            firstTokenTimeoutMs: LINUX_FIRST_TOKEN_BUDGET_MS,
+            stallIsFatal: true,
+        });
+        return { content, target: { url: linux, viaMac: false } };
+    } catch (err) {
+        if (signal?.aborted || !isLinuxUnavailableError(err)) throw err;
+        bench(linux, now());
+        onSwitch?.('Linux lent ou injoignable : bascule sur le Mac (10 min)…');
+        return { content: await call(mac, {}), target: { url: mac, viaMac: true } };
+    }
+}
