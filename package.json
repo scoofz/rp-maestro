@@ -9,8 +9,8 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "install:sigma": "node scripts/install.mjs",
-    "lint:sigma": "node '/Volumes/SSD4/Work/Silly Tavern/ProjectSigma/tools/extension-kit/lint.mjs' dist",
-    "test": "node --test test/*.test.mjs"
+    "lint:sigma": "node '/Volumes/SSD4/Work/Silly Tavern/ProjectSigma/tools/extension-kit/lint.mjs' dist && node '/Volumes/SSD4/Work/Silly Tavern/ProjectSigma/tools/extension-kit/lint.mjs' extras/web-search",
+    "test": "node --test test/*.test.mjs extras/web-search/test/*.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

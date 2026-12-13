@@ -46,3 +46,13 @@ if (!stat.isDirectory() || stat.isSymbolicLink()) {
 }
 
 console.log(`[rp-maestro] Installed (mirrored copy) -> ${target}`);
+
+// The Web Search extension ships beside it (its own AGPL licence) and installs the same way, as a real copy.
+const webSrc = path.join(root, 'extras', 'web-search');
+const webTarget = path.join(path.dirname(target), 'web-search');
+fs.rmSync(webTarget, { recursive: true, force: true });
+fs.mkdirSync(webTarget, { recursive: true });
+for (const rel of ['manifest.json', 'package.json', 'LICENSE', 'README.md', 'client', 'server']) {
+    fs.cpSync(path.join(webSrc, rel), path.join(webTarget, rel), { recursive: true });
+}
+console.log(`[rp-maestro] Installed Web Search -> ${webTarget}`);

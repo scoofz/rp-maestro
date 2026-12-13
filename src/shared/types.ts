@@ -35,6 +35,7 @@ export interface MaestroSettings {
     enableCastingOracle: boolean;
     enableSlopAuditor: boolean;
     enableShowrunner: boolean;
+    enableResearch: boolean;
     enableHistoryTrim: boolean;
     enableHistoryScrub: boolean;
     enableSwipeLearning: boolean;
@@ -54,6 +55,17 @@ export interface MaestroChatSlot {
     culturePool?: CulturePoolId;
     suppressedBans?: string[];
     pendingDirective?: PendingDirective | null;
+    tokens?: TokenTally;
+}
+
+/** Estimated tokens the cloud model was sent and wrote in this chat, since RP Maestro started counting. */
+export interface TokenTally {
+    turns: number;
+    prompt: number;
+    completion: number;
+    lastPrompt: number;
+    lastCompletion: number;
+    since: number;
 }
 
 export interface SceneState {
@@ -202,6 +214,8 @@ export interface FrontsState {
     pressures: PressureFront[];
     offscreen_log: OffscreenEvent[];
     npc_psychology?: Record<string, ShowrunnerNpcUpdate>;
+    /** The Showrunner's web search for this anchor (run by the web-search extension, if installed). */
+    research?: string | null;
 }
 
 export interface FrontsRow {
@@ -263,6 +277,8 @@ export interface ShowrunnerOutput {
         summary: string;
         actors: string[];
     }>;
+    /** One web search query for a real-world fact the next reply depends on, else null. */
+    research: string | null;
 }
 
 export type RouteKind = 'nanogpt' | 'linux' | 'linux-failover';
@@ -316,6 +332,7 @@ export interface MaestroChatStatePayload {
     fronts: FrontsRow | null;
     /** Phrases learned from the user's swipes/edits, minus this chat's suppressed bans. */
     learnedPhrases: string[];
+    tokens: TokenTally | null;
 }
 
 export function createEmptySceneState(): SceneState {

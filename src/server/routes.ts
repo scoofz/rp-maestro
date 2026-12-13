@@ -17,6 +17,7 @@ import {
     createEmptySlopState,
 } from '../shared/types.ts';
 import { ensureBench, rerollBench } from './casting-oracle.ts';
+import { isLinuxBenched, localModel, probeLocalServer } from './local-route.ts';
 import {
     applyVersionedCastPsychology,
     deleteBeat,
@@ -85,6 +86,16 @@ export function registerMaestroRoutes(
     ctx: ServerContext,
     deps: RouteDeps,
 ): void {
+    // GET /status — the local servers at a glance, for the settings panel
+    router.get('/status', async (req, res) => {
+        const s = getSettings(ctx, req.db);
+        const [linux, mac] = await Promise.all([
+            s.linuxUrl ? probeLocalServer(s.linuxUrl, s.linuxModel) : null,
+            s.macFallbackUrl ? probeLocalServer(s.macFallbackUrl, localModel(s, true)) : null,
+        ]);
+        res.json({ linux, linuxPaused: s.linuxUrl ? isLinuxBenched(s.linuxUrl.trim()) : false, mac });
+    });
+
     // GET /chats/:chatId/state — full GM Screen payload
     router.get('/chats/:chatId/state', ctx.requireChat, (req, res) => {
         const chatId = req.params.chatId;
@@ -124,6 +135,7 @@ export function registerMaestroRoutes(
             goldenTurns,
             fronts,
             learnedPhrases: deps.getLearnedPhrases(req.db, chatId),
+            tokens: slot.tokens ?? null,
         };
         res.json(payload);
     });

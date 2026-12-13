@@ -26,6 +26,8 @@ const EN = {
     'header.anchor': 'Turn #{seq}',
     'header.noAnchor': 'No turn analyzed yet',
     'header.working': 'Working',
+    'header.tokens': '≈{last} / turn · {total} total',
+    'header.tokensTitle': 'Estimated cloud tokens (characters ÷ 4). Last turn: {prompt} sent + {completion} written. This chat: {total} over {turns} replies, swipes included, since {since}. Local mode is not counted.',
     'header.scribeBtn': 'Scribe',
     'header.scribeTitle': 'Re-run Scribe on the latest turn',
     'header.showrunnerBtn': 'Showrunner',
@@ -154,6 +156,7 @@ const EN = {
     // Memory & Clocks tab
     'memory.clocksTitle': 'Consequence Clocks ({count})',
     'memory.clocksEmpty': 'No active clocks.',
+    'memory.research': 'Showrunner web research for the next reply: {query}',
     'memory.clockStepDown': 'Decrease by one segment',
     'memory.clockStepUp': 'Advance by one segment',
     'memory.clockDelete': 'Delete clock',
@@ -251,6 +254,14 @@ const EN = {
     'set.macFallbackUrl.placeholder': 'http://127.0.0.1:8082/v1',
     'set.macFallbackUrl.hint':
         'Scribe & Showrunner switch here for 10 min when the Linux server is unreachable or too slow (no first token within 40s). Blank = disabled.',
+    'set.status.title': 'Status',
+    'set.status.check': 'Check again',
+    'set.status.linux': 'Linux server',
+    'set.status.mac': 'Mac fallback',
+    'set.status.web': 'Web search',
+    'set.status.off': 'not set',
+    'set.status.paused': 'paused, too slow',
+    'set.status.webMissing': 'Web Search extension not switched on',
     'set.macFallbackModel.label': 'Mac fallback model (optional)',
     'set.macFallbackModel.placeholder': 'e.g. qwen3.5:4b',
     'set.macFallbackModel.hint':
@@ -307,6 +318,9 @@ const EN = {
     'set.mod.showrunner.label': 'Showrunner, Clocks & Fronts',
     'set.mod.showrunner.hint':
         'Updates consequence clocks, conditional fronts, and versioned NPC agendas/subtext.',
+    'set.mod.research.label': 'Showrunner web research',
+    'set.mod.research.hint':
+        'The Showrunner may ask for ONE web search when the next reply hinges on a real-world fact (place, period, technique). Needs the Web Search extension switched on.',
     'set.mod.trim.label': 'Strided History Trimming',
     'set.mod.trim.hint':
         'Trims oldest turns in 4-turn strides to fit the budget while maximizing KV prefix cache hits.',
@@ -347,6 +361,8 @@ const FR: Record<I18nKey, string> = {
     'header.anchor': 'Tour #{seq}',
     'header.noAnchor': 'Aucun tour analysé',
     'header.working': 'En cours',
+    'header.tokens': '≈{last} / tour · {total} au total',
+    'header.tokensTitle': 'Tokens cloud estimés (caractères ÷ 4). Dernier tour : {prompt} envoyés + {completion} écrits. Ce chat : {total} sur {turns} réponses, swipes compris, depuis le {since}. Le mode local n\'est pas compté.',
     'header.scribeBtn': 'Scribe',
     'header.scribeTitle': 'Relancer le Scribe sur le dernier tour',
     'header.showrunnerBtn': 'Showrunner',
@@ -475,6 +491,7 @@ const FR: Record<I18nKey, string> = {
     // Memory & Clocks tab
     'memory.clocksTitle': 'Horloges de Conséquences ({count})',
     'memory.clocksEmpty': 'Aucune horloge active.',
+    'memory.research': 'Recherche web du Showrunner pour la prochaine réponse : {query}',
     'memory.clockStepDown': 'Reculer d’un segment',
     'memory.clockStepUp': 'Avancer d’un segment',
     'memory.clockDelete': 'Supprimer l’horloge',
@@ -572,6 +589,14 @@ const FR: Record<I18nKey, string> = {
     'set.macFallbackUrl.placeholder': 'http://127.0.0.1:8082/v1',
     'set.macFallbackUrl.hint':
         'Le Scribe et le Showrunner basculent ici pendant 10 min quand le serveur Linux est injoignable ou trop lent (aucun token en 40 s). Vide = désactivé.',
+    'set.status.title': 'État',
+    'set.status.check': 'Vérifier à nouveau',
+    'set.status.linux': 'Serveur Linux',
+    'set.status.mac': 'Secours Mac',
+    'set.status.web': 'Recherche web',
+    'set.status.off': 'non configuré',
+    'set.status.paused': 'en pause, trop lent',
+    'set.status.webMissing': 'extension Web Search non activée',
     'set.macFallbackModel.label': 'Modèle de secours Mac (optionnel)',
     'set.macFallbackModel.placeholder': 'ex. qwen3.5:4b',
     'set.macFallbackModel.hint':
@@ -629,6 +654,9 @@ const FR: Record<I18nKey, string> = {
     'set.mod.showrunner.label': 'Showrunner, Horloges & Fronts',
     'set.mod.showrunner.hint':
         'Met à jour les horloges de conséquences, fronts conditionnels et mobiles cachés versionnés des PNJ.',
+    'set.mod.research.label': 'Recherche web du Showrunner',
+    'set.mod.research.hint':
+        'Le Showrunner peut demander UNE recherche web quand la prochaine réponse dépend d’un fait réel (lieu, époque, technique). Nécessite l’extension Web Search activée.',
     'set.mod.trim.label': 'Trim d’historique par paliers',
     'set.mod.trim.hint':
         'Élague l’historique par blocs de 4 tours pour rester dans le budget tout en maximisant le cache KV.',

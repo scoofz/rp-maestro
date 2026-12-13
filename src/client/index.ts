@@ -32,6 +32,20 @@ const extension: ClientExtension = {
         const localModeByChat = new Map<string, boolean>();
         const goldenKeysByChat = new Map<string, Set<string>>();
         let gmWindow: GmWindowHandle | null = null;
+        // Showrunner searches already handed to web-search (chat:seq:digest:query), so a re-read never repeats one
+        const researched = new Set<string>();
+
+        // The Showrunner's research runs through the web-search extension's command, only for the reply it read
+        const runResearch = (payload: MaestroChatStatePayload) => {
+            const query = payload.fronts?.fronts.research;
+            if (!query || ctx.settings.get('enableResearch') === false) return;
+            if (payload.fronts!.seq !== payload.anchorSeq || payload.fronts!.digest !== payload.anchorDigest) return;
+            const key = `${payload.chatId}:${payload.anchorSeq}:${payload.anchorDigest}:${query}`;
+            if (researched.has(key)) return;
+            if (!ctx.commands.list().some((c) => c.id === 'web-search.search')) return;
+            researched.add(key);
+            void ctx.commands.run('web-search.search', { chatId: payload.chatId, query });
+        };
 
         const runtime: ClientRuntime = {
             getUiLang: () => resolveUiLang(ctx.settings.get('uiLanguage')),
@@ -50,6 +64,7 @@ const extension: ClientExtension = {
             },
             ingestState: (payload) => {
                 if (!payload) return;
+                runResearch(payload);
                 const prevLocal = localModeByChat.get(payload.chatId);
                 localModeByChat.set(payload.chatId, Boolean(payload.localMode));
 

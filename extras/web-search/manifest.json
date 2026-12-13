@@ -1,0 +1,27 @@
+{
+    "id": "web-search",
+    "name": "Web Search",
+    "version": "1.0.0",
+    "author": "scoofz (port of SillyTavern's Extension-WebSearch by Cohee1207)",
+    "description": "Adds web search results to the chat's prompt: put a query in `backticks` in your message, or let another extension (RP Maestro) ask for one. Sources: SearXNG, Tavily, Serper.",
+    "requires": { "api": "2.4" },
+    "defaultOff": true,
+    "contributes": [],
+    "client": "client/index.js",
+    "server": "server/index.js",
+    "settings": {
+        "source": "tavily",
+        "searxngUrl": "",
+        "searxngPreferences": "",
+        "tavilyKey": "",
+        "serperKey": "",
+        "useBackticks": true,
+        "useTriggerPhrases": false,
+        "triggerPhrases": "",
+        "maxWords": 10,
+        "budget": 2000,
+        "depth": 2,
+        "cacheHours": 168,
+        "template": "***\nRelevant information from the web ({{query}}):\n{{text}}\n***"
+    }
+}

@@ -21,6 +21,7 @@ export const TABLES = {
 } as const;
 
 export const ROUTES = {
+    status: '/status',
     chatState: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/state`,
     localMode: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/local-mode`,
     snapshot: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/snapshot`,
@@ -70,6 +71,7 @@ export const SETTING_KEYS = [
     'enableCastingOracle',
     'enableSlopAuditor',
     'enableShowrunner',
+    'enableResearch',
     'enableHistoryTrim',
     'enableHistoryScrub',
     'enableSwipeLearning',
@@ -105,6 +107,7 @@ export const DEFAULT_SETTINGS: Readonly<MaestroSettings> = {
     enableCastingOracle: true,
     enableSlopAuditor: true,
     enableShowrunner: true,
+    enableResearch: true,
     enableHistoryTrim: true,
     enableHistoryScrub: true,
     enableSwipeLearning: true,

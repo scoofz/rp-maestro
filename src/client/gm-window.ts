@@ -162,6 +162,7 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
                     <span>${esc(route.label)}</span>
                 </span>
                 <span class="rpm-anchor">${esc(anchorText)}</span>
+                ${tokensChip(state.tokens)}
                 ${
                     isWorking
                         ? `<span class="rpm-working-pill"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> ${esc(tr('header.working'))}</span>`
@@ -224,6 +225,20 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
                 </button>`,
             )
             .join('');
+    }
+
+    function tokensChip(t: MaestroChatStatePayload['tokens']): string {
+        if (!t || !t.turns) return '';
+        const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+        const total = t.prompt + t.completion;
+        const title = tr('header.tokensTitle', {
+            prompt: k(t.lastPrompt),
+            completion: k(t.lastCompletion),
+            total: k(total),
+            turns: t.turns,
+            since: new Date(t.since).toLocaleDateString(),
+        });
+        return `<span class="rpm-anchor" title="${esc(title)}"><i class="fa-solid fa-coins" aria-hidden="true"></i> ${esc(tr('header.tokens', { last: k(t.lastPrompt + t.lastCompletion), total: k(total) }))}</span>`;
     }
 
     function renderSceneTab(s: MaestroChatStatePayload): string {
@@ -505,6 +520,7 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
         const golden = s.goldenTurns ?? [];
 
         return `
+            ${fronts.research ? `<p class="rpm-empty-note">🔎 ${esc(tr('memory.research', { query: fronts.research }))}</p>` : ''}
             <div class="rpm-section">
                 <div class="rpm-subhead">
                     <h4>${esc(tr('memory.clocksTitle', { count: clocks.length }))}</h4>

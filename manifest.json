@@ -31,6 +31,7 @@
     "enableCastingOracle": true,
     "enableSlopAuditor": true,
     "enableShowrunner": true,
+    "enableResearch": true,
     "enableHistoryTrim": true,
     "enableHistoryScrub": true,
     "enableSwipeLearning": true,

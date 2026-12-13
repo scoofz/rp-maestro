@@ -27,6 +27,7 @@ import {
 } from './db.ts';
 import { migrations } from './migrations.ts';
 import { registerPromptPipeline } from './prompt.ts';
+import { registerTokenTally } from './token-tally.ts';
 import { registerMaestroRoutes } from './routes.ts';
 import { createScribeEngine } from './scribe.ts';
 import { createShowrunnerEngine } from './showrunner.ts';
@@ -124,6 +125,8 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
             }
         },
     });
+
+    registerTokenTally(ctx);
 
     // 4. Prefix-Stability Prompt Pipeline (Golden Turns + Scene Archive + Strided Trim + <gm_context>)
     registerPromptPipeline(ctx, {

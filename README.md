@@ -40,6 +40,8 @@ Everything RP Maestro knows is tied to the exact message it came from. Swipe a r
 ### NPCs with their own agenda
 For each important NPC, the Showrunner keeps a public face, a hidden motive and a blind spot (what they don't know). The narrator is reminded of these, so NPCs push back, lie, and want things instead of simply agreeing with you.
 
+**Web research.** When the story touches a real-world fact the narrator could get wrong (a real place, a date, a price, a technique), the Showrunner can ask for one web search. It runs in the background through the **Web Search** extension shipped alongside it (`extras/web-search`, a port of SillyTavern's), and the results reach the narrator on the next reply. In a fictional setting it asks for nothing. Without that extension switched on, this does nothing.
+
 ### Fighting slop
 - **History de-slop.** Models imitate their own past replies, so clichés pile up turn after turn. Before each turn, RP Maestro removes cliché narration from the narrator's **past** replies, in the copy sent to the model only. Your stored chat is never changed, and dialogue and your own messages are never touched.
 - **Learning from your swipes and edits.** When you swipe a reply away, or edit a phrase out, RP Maestro notes it. Phrases you keep rejecting (3 times or more) but never keep are learned and cleaned out too. You can see and remove them in the GM Screen.
@@ -62,6 +64,7 @@ For each important NPC, the Showrunner keeps a public face, a hidden motive and 
   - **Cast**: active NPCs and their agendas, the spare-name bench;
   - **Memory**: consequence clocks, looming threats, off-screen events, key events (which you can mark as no longer true), Golden Turns;
   - **Slop**: the radar, the active bans, and the phrases learned from your swipes.
+  - Its header also shows a **token counter**: roughly how many tokens the last turn and the whole chat sent to the cloud model (an estimate, characters ÷ 4, counted from the moment RP Maestro is installed).
 - Message buttons: **⭐ Pin Golden Turn** and **↻ Re-run Scribe**.
 
 English and French are detected automatically for each chat, so the briefing always matches the story's language. The interface itself is available in English and French.
@@ -76,7 +79,7 @@ English and French are detected automatically for each chat, so the briefing alw
 npm install
 npm run build
 npm test
-npm run install:sigma   # copies the extension into Project Sigma
+npm run install:sigma   # copies RP Maestro and Web Search into Project Sigma
 ```
 
 To install somewhere else: `node scripts/install.mjs --target "/path/to/ProjectSigma/extensions/installed/rp-maestro"`.
@@ -88,7 +91,8 @@ To install somewhere else: `node scripts/install.mjs --target "/path/to/ProjectS
 2. In *Settings → Connections*, create a connection of type **RP Maestro (NanoGPT + Linux Fallback)** with your cloud URL, API key and model (e.g. `https://api.nano-gpt.com/api/subscription/v1`).
 3. In *Settings → Extensions → RP Maestro*, enter your `llama-server` URL and pick the modules you want.
 4. Set your Project Sigma preset's context size to **32k or more**. RP Maestro trims the history itself to its own budget (20k by default).
-5. Open the **GM Screen** in a conversation to watch it work.
+5. Optional: enable **Web Search** too and paste a free [Tavily](https://app.tavily.com) API key in its settings, so the Showrunner can look up real-world facts.
+6. Open the **GM Screen** in a conversation to watch it work. The *Status* line at the top of RP Maestro's routing settings tells you at a glance whether the Linux server, the Mac fallback and web search are ready.
 
 ---
 
@@ -106,7 +110,7 @@ To install somewhere else: `node scripts/install.mjs --target "/path/to/ProjectS
 | **Showrunner interval / Stagnation threshold** | How often the Showrunner runs (every 8 turns by default), and after how many turns without anything happening it steps in (6 by default). |
 | **Default culture pool** | Name style for the Casting Oracle. |
 | **Linux samplers** | Min-P, DRY, XTC and other samplers, applied only to replies written locally. |
-| **Modules** | Turn each part on or off: routing, Scribe, presence block, Casting Oracle, slop radar, Showrunner, history trimming, history de-slop, learning from swipes. |
+| **Modules** | Turn each part on or off: routing, Scribe, presence block, Casting Oracle, slop radar, Showrunner, Showrunner web research, history trimming, history de-slop, learning from swipes. |
 
 ---
 
@@ -132,7 +136,7 @@ The code lives in `src/server` (prompt building, Scribe, Showrunner, routing, an
 
 ## License
 
-[MIT](./LICENSE)
+[MIT](./LICENSE). The Web Search extension in `extras/web-search` is a port of SillyTavern's and keeps its [AGPL-3.0](./extras/web-search/LICENSE) licence.
 
 
 ## Like my Work? 

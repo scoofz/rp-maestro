@@ -123,6 +123,7 @@ export function getSettings(ctx: ServerContext, db: Database): MaestroSettings {
         ),
         enableSlopAuditor: coerceBool(read('enableSlopAuditor'), DEFAULT_SETTINGS.enableSlopAuditor),
         enableShowrunner: coerceBool(read('enableShowrunner'), DEFAULT_SETTINGS.enableShowrunner),
+        enableResearch: coerceBool(read('enableResearch'), DEFAULT_SETTINGS.enableResearch),
         enableHistoryTrim: coerceBool(read('enableHistoryTrim'), DEFAULT_SETTINGS.enableHistoryTrim),
         enableHistoryScrub: coerceBool(read('enableHistoryScrub'), DEFAULT_SETTINGS.enableHistoryScrub),
         enableSwipeLearning: coerceBool(read('enableSwipeLearning'), DEFAULT_SETTINGS.enableSwipeLearning),
@@ -189,6 +190,7 @@ export function getChatSlot(ctx: ServerContext, db: Database, chatId: string): M
                 ? raw.suppressedBans.filter((s): s is string => typeof s === 'string')
                 : [],
             pendingDirective,
+            tokens: raw.tokens && typeof raw.tokens === 'object' && Number.isFinite(raw.tokens.turns) ? raw.tokens : undefined,
         };
     } catch {
         return { localMode: false, suppressedBans: [], pendingDirective: null };

@@ -1,5 +1,5 @@
 import type { ExtensionContext } from 'sigma-extensions';
-import { CULTURE_LABELS, DEFAULT_SETTINGS } from '../shared/constants.ts';
+import { CULTURE_LABELS, DEFAULT_SETTINGS, ROUTES } from '../shared/constants.ts';
 import { getCultureLabel, resolveUiLang, t } from '../shared/i18n.ts';
 import type { I18nKey, UiLang, UiLanguageSetting } from '../shared/i18n.ts';
 import type { CulturePoolId, MaestroSettings } from '../shared/types.ts';
@@ -147,6 +147,11 @@ export function registerSettings(
                         <i class="fa-solid fa-route" aria-hidden="true"></i>
                         ${esc(tr('set.group.routing'))}
                     </h4>
+                    <div class="settings-row">
+                        <label>${esc(tr('set.status.title'))}</label>
+                        <div data-rpm-status class="settings-hint">…</div>
+                        <button type="button" class="cl-cwin-btn-text rpm-mini-btn" data-rpm-status-check>${esc(tr('set.status.check'))}</button>
+                    </div>
                     <div class="settings-row">
                         <label for="rpm-set-linuxUrl">${esc(tr('set.linuxUrl.label'))}</label>
                         <input
@@ -335,6 +340,13 @@ export function registerSettings(
                     )}
                     ${renderSwitchRow(
                         ctx,
+                        'enableResearch',
+                        tr('set.mod.research.label'),
+                        tr('set.mod.research.hint'),
+                        getBool(ctx, 'enableResearch'),
+                    )}
+                    ${renderSwitchRow(
+                        ctx,
                         'enableHistoryTrim',
                         tr('set.mod.trim.label'),
                         tr('set.mod.trim.hint'),
@@ -373,6 +385,36 @@ export function registerSettings(
         }
 
         // Bind boolean switches
+        const statusEl = el.querySelector<HTMLElement>('[data-rpm-status]');
+        const checkStatus = async () => {
+            if (!statusEl) return;
+            statusEl.textContent = '…';
+            type Probe = { ok: boolean; detail: string } | null;
+            const local = await ctx.server
+                .call<{ linux: Probe; linuxPaused: boolean; mac: Probe }>(ROUTES.status)
+                .catch(() => null);
+            const hasWeb = ctx.commands.list().some((c) => c.id === 'web-search.status');
+            const web = hasWeb
+                ? ((await ctx.commands.run('web-search.status', {})) as { source: string; ready: boolean; missing: string } | undefined)
+                : undefined;
+            const line = (label: string, probe: Probe, extra = '') =>
+                !probe
+                    ? `➖ ${label}: ${tr('set.status.off')}`
+                    : `${probe.ok ? '✅' : '❌'} ${label}: ${probe.detail}${extra}`;
+            const lines = [
+                line(tr('set.status.linux'), local?.linux ?? null, local?.linuxPaused ? ` (${tr('set.status.paused')})` : ''),
+                line(tr('set.status.mac'), local?.mac ?? null),
+                !hasWeb
+                    ? `➖ ${tr('set.status.web')}: ${tr('set.status.webMissing')}`
+                    : web?.ready
+                      ? `✅ ${tr('set.status.web')}: ${web.source}`
+                      : `❌ ${tr('set.status.web')}: ${web?.missing || '?'}`,
+            ];
+            statusEl.innerHTML = lines.map((l) => esc(l)).join('<br>');
+        };
+        el.querySelector('[data-rpm-status-check]')?.addEventListener('click', () => void checkStatus());
+        void checkStatus();
+
         for (const input of el.querySelectorAll<HTMLInputElement>('[data-rpm-bool]')) {
             const key = input.dataset.rpmBool as keyof MaestroSettings | undefined;
             if (!key) continue;
