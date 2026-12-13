@@ -132,3 +132,7 @@ The code lives in `src/server` (prompt building, Scribe, Showrunner, routing, an
 ## License
 
 [MIT](./LICENSE)
+
+
+## Like my Work? 
+Buy me a coffee : https://buymeacoffee.com/vplavacm
