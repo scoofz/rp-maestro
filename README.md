@@ -15,7 +15,7 @@ RP Maestro splits the work between two models:
 
 The narrator never has to reread the whole chat. Each turn it gets a short, up-to-date briefing instead, plus a cleaned-up history.
 
-![RP Maestro architecture](docs/rp-maestro-architecture.png)
+![RP Maestro architecture](docs/rp-maestro-architecture.svg)
 
 It also works fully local (both roles on `llama-server`) or fully cloud.
 

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1344 830" width="1344" height="830" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif">
+  <title>RP Maestro architecture</title>
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#1f2937"/>
+    </pattern>
+    <filter id="glow" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <marker id="arB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#60a5fa"/></marker>
+    <marker id="arO" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f59e0b"/></marker>
+    <marker id="arG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#34d399"/></marker>
+    <marker id="arY" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d4a24c"/></marker>
+  </defs>
+
+  <rect width="1344" height="830" fill="#0b1018"/>
+  <rect width="1344" height="830" fill="url(#dots)"/>
+
+  <!-- Title -->
+  <text x="672" y="92" text-anchor="middle" font-size="58" font-weight="800" fill="#f3f4f6" letter-spacing="1">RP MAESTRO</text>
+  <text x="672" y="132" text-anchor="middle" font-size="22" fill="#9ca3af">Two models for long-form AI roleplay: one writes, one keeps the notes</text>
+
+  <!-- ============ Left: Project Sigma + RP Maestro ============ -->
+  <rect x="90" y="185" width="470" height="520" rx="18" fill="none" stroke="#3b82f6" stroke-width="3" filter="url(#glow)" opacity="0.55"/>
+  <rect x="90" y="185" width="470" height="520" rx="18" fill="#111a2b" stroke="#3b82f6" stroke-width="2"/>
+  <text x="120" y="232" font-size="25" font-weight="700" fill="#f3f4f6">Project Sigma + RP Maestro</text>
+  <rect x="120" y="246" width="262" height="26" rx="13" fill="#1e3a8a" fill-opacity="0.45" stroke="#3b82f6" stroke-opacity="0.7"/>
+  <text x="251" y="264" text-anchor="middle" font-size="13" font-weight="700" fill="#93c5fd" letter-spacing="0.6">YOUR CHAT · MEMORY · RULES</text>
+  <line x1="90" y1="292" x2="560" y2="292" stroke="#3b82f6" stroke-opacity="0.35"/>
+
+  <g font-size="19" fill="#e5e7eb">
+    <circle cx="132" cy="328" r="7" fill="#60a5fa"/>
+    <text x="152" y="334" font-weight="600">Lean 20k prompt + GM briefing</text>
+    <text x="152" y="358" font-size="15" fill="#9ca3af">the narrator never rereads the whole chat</text>
+
+    <circle cx="132" cy="398" r="7" fill="#60a5fa"/>
+    <text x="152" y="404" font-weight="600">Swipe, edit &amp; fork-safe memory</text>
+    <text x="152" y="428" font-size="15" fill="#9ca3af">the story state rolls back with your chat</text>
+
+    <circle cx="132" cy="468" r="7" fill="#60a5fa"/>
+    <text x="152" y="474" font-weight="600">History de-slop</text>
+    <text x="152" y="498" font-size="15" fill="#9ca3af">clichés cut from past replies, learned from your swipes</text>
+
+    <circle cx="132" cy="538" r="7" fill="#60a5fa"/>
+    <text x="152" y="544" font-weight="600">Slop radar &amp; Casting Oracle</text>
+    <text x="152" y="568" font-size="15" fill="#9ca3af">style nudges, no more Vance, Voss or Elara</text>
+
+    <circle cx="132" cy="608" r="7" fill="#60a5fa"/>
+    <text x="152" y="614" font-weight="600">/cmd, /spotlight &amp; GM Screen</text>
+    <text x="152" y="638" font-size="15" fill="#9ca3af">steer the story, read and edit the notes</text>
+  </g>
+  <path d="M90,665 H560 V687 a18,18 0 0 1 -18,18 H108 a18,18 0 0 1 -18,-18 Z" fill="#0d1626"/>
+  <line x1="90" y1="665" x2="560" y2="665" stroke="#3b82f6" stroke-opacity="0.35"/>
+  <text x="325" y="691" text-anchor="middle" font-size="15" fill="#9ca3af">Plain code, no LLM · runs instantly</text>
+
+  <!-- ============ Top right: Cloud narrator ============ -->
+  <rect x="790" y="185" width="470" height="215" rx="18" fill="none" stroke="#f59e0b" stroke-width="3" filter="url(#glow)" opacity="0.55"/>
+  <rect x="790" y="185" width="470" height="215" rx="18" fill="#1d170d" stroke="#f59e0b" stroke-width="2"/>
+  <text x="820" y="232" font-size="25" font-weight="700" fill="#f3f4f6">Cloud narrator</text>
+  <rect x="820" y="246" width="290" height="26" rx="13" fill="#78350f" fill-opacity="0.45" stroke="#f59e0b" stroke-opacity="0.7"/>
+  <text x="965" y="264" text-anchor="middle" font-size="13" font-weight="700" fill="#fcd34d" letter-spacing="0.6">STRONG PROSE MODEL (e.g. NanoGPT)</text>
+  <g font-size="18" fill="#e5e7eb">
+    <circle cx="830" cy="305" r="6" fill="#f59e0b"/>
+    <text x="848" y="311">Writes the story and the dialogue</text>
+    <circle cx="830" cy="341" r="6" fill="#f59e0b"/>
+    <text x="848" y="347">Reads a clean history + short briefing</text>
+    <circle cx="830" cy="377" r="6" fill="#f59e0b"/>
+    <text x="848" y="383">Ends on action, not a choice question</text>
+  </g>
+
+  <!-- ============ Bottom right: Local llama-server ============ -->
+  <rect x="790" y="470" width="470" height="235" rx="18" fill="none" stroke="#10b981" stroke-width="3" filter="url(#glow)" opacity="0.55"/>
+  <rect x="790" y="470" width="470" height="235" rx="18" fill="#0c1d18" stroke="#10b981" stroke-width="2"/>
+  <text x="820" y="517" font-size="25" font-weight="700" fill="#f3f4f6">Local llama-server</text>
+  <rect x="820" y="531" width="272" height="26" rx="13" fill="#064e3b" fill-opacity="0.55" stroke="#10b981" stroke-opacity="0.7"/>
+  <text x="956" y="549" text-anchor="middle" font-size="13" font-weight="700" fill="#6ee7b7" letter-spacing="0.6">FREE · RUNS IN THE BACKGROUND</text>
+  <g font-size="18" fill="#e5e7eb">
+    <circle cx="830" cy="590" r="6" fill="#34d399"/>
+    <text x="848" y="596"><tspan font-weight="700">Scribe</tspan>: scene, items, who knows what</text>
+    <circle cx="830" cy="626" r="6" fill="#34d399"/>
+    <text x="848" y="632"><tspan font-weight="700">Showrunner</tspan>: clocks, threats, NPC goals</text>
+    <circle cx="830" cy="662" r="6" fill="#34d399"/>
+    <text x="848" y="668">Too slow? Paused, then catches up</text>
+  </g>
+  <text x="848" y="692" font-size="13" fill="#6b7280">Showrunner can also run on a cloud model</text>
+
+  <!-- Optional backup server -->
+  <rect x="790" y="725" width="470" height="40" rx="12" fill="#0b1018" stroke="#10b981" stroke-opacity="0.6" stroke-dasharray="6 5"/>
+  <text x="1025" y="750" text-anchor="middle" font-size="15" fill="#9ca3af">Optional backup server (e.g. your Mac) takes over while paused</text>
+
+  <!-- ============ Arrows ============ -->
+  <!-- prompt -->
+  <line x1="562" y1="252" x2="786" y2="252" stroke="#f59e0b" stroke-width="2" marker-end="url(#arO)"/>
+  <rect x="577" y="238" width="194" height="28" rx="14" fill="#1d170d" stroke="#f59e0b"/>
+  <text x="674" y="257" text-anchor="middle" font-size="13" fill="#fde68a">Clean history + briefing</text>
+  <!-- reply -->
+  <line x1="788" y1="322" x2="564" y2="322" stroke="#60a5fa" stroke-width="2" marker-end="url(#arB)"/>
+  <rect x="619" y="308" width="110" height="28" rx="14" fill="#111a2b" stroke="#60a5fa"/>
+  <text x="674" y="327" text-anchor="middle" font-size="13" fill="#bfdbfe">Live reply</text>
+  <!-- async to local -->
+  <line x1="562" y1="560" x2="786" y2="560" stroke="#34d399" stroke-width="2" stroke-dasharray="7 6" marker-end="url(#arG)"/>
+  <rect x="577" y="546" width="194" height="28" rx="14" fill="#0c1d18" stroke="#34d399"/>
+  <text x="674" y="565" text-anchor="middle" font-size="13" fill="#a7f3d0">After each reply · 0s wait</text>
+  <!-- notes back -->
+  <line x1="788" y1="632" x2="564" y2="632" stroke="#34d399" stroke-width="2" stroke-dasharray="7 6" marker-end="url(#arG)"/>
+  <rect x="577" y="618" width="194" height="28" rx="14" fill="#0c1d18" stroke="#34d399"/>
+  <text x="674" y="637" text-anchor="middle" font-size="13" fill="#a7f3d0">Notes, clocks, NPC goals</text>
+  <!-- private / failover -->
+  <line x1="1025" y1="404" x2="1025" y2="466" stroke="#d4a24c" stroke-width="2" stroke-dasharray="5 5" marker-start="url(#arY)" marker-end="url(#arY)"/>
+  <rect x="908" y="421" width="234" height="28" rx="14" fill="#16130c" stroke="#d4a24c"/>
+  <text x="1025" y="440" text-anchor="middle" font-size="13" fill="#fde68a">Private scenes · cloud failover</text>
+
+  <!-- swipes & edits feed -->
+  <text x="325" y="745" text-anchor="middle" font-size="14" fill="#6b7280">Your swipes and edits teach it which phrases you reject</text>
+
+  <!-- Footer -->
+  <rect x="402" y="782" width="540" height="34" rx="10" fill="#111827" stroke="#374151"/>
+  <text x="672" y="805" text-anchor="middle" font-size="15" fill="#9ca3af">Cloud prose  ·  Local memory  ·  Nothing waits on the background</text>
+</svg>
