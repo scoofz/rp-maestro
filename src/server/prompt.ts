@@ -57,6 +57,8 @@ export interface RenderGmContextInput {
     bench: CastNpcRow[];
     retrievedBeats: BeatRow[];
     latestUserMessage: string;
+    /** The player's persona name: their own tagged lines are not flagged. */
+    userName?: string;
     chatLang?: ChatLang;
     pendingDirective?: string | null;
     suppressedBans?: string[];
@@ -459,6 +461,44 @@ export function selectCloudRestMotifs(
 /**
  * Builds a concise FTS5 / keyword retrieval query from the latest user message + active scene context.
  */
+const SPEECH_VERBS_EN =
+    'says|said|whispers|whispered|murmurs|murmured|replies|replied|adds|added|asks|asked|continues|continued|breathes|breathed|answers|answered|mutters|muttered|purrs|purred|teases|teased|admits|admitted|exhales|exhaled|laughs|laughed|sighs|sighed';
+const SPEECH_VERBS_FR =
+    'dit|répond|répondit|murmure|murmura|souffle|souffla|ajoute|ajouta|demande|demanda|chuchote|chuchota|lance|lança|reprend|reprit|avoue|avoua|soupire|soupira';
+const SPEAKER = "\\p{Lu}[\\p{L}'’-]*|[Ss]he|[Hh]e|[Tt]hey|[Ee]lle|[Ii]l";
+const VOICED_TAG_RES: readonly RegExp[] = [
+    // a closing quote (glued to the line it ends, so not an opening one): "...," she says   /   "..." *Aoi whispered*
+    new RegExp(`(?:»|(?<=\\S)["”'’])\\s*,?\\s*\\*?\\s*(${SPEAKER})\\s+(?:${SPEECH_VERBS_EN}|${SPEECH_VERBS_FR})(?!\\p{L})`, 'gu'),
+    // « ... », dit-elle
+    new RegExp(`(?:»|(?<=\\S)["”'’])\\s*,?\\s*\\*?\\s*(?:${SPEECH_VERBS_FR})(?:-t)?-(elle|il)(?!\\p{L})`, 'gu'),
+    // She says, "..."   /   *Chris replies* "..."   /   Aoi murmure : « ... » (the quote must follow at once)
+    new RegExp(`(?:^|[\\s*.!?])(${SPEAKER})\\s+(?:${SPEECH_VERBS_EN}|${SPEECH_VERBS_FR})(?!\\p{L})\\s*[:,]?\\s*\\*?\\s*-?\\s*["“«]`, 'gu'),
+];
+const MAX_VOICED_EXAMPLES = 2;
+
+/**
+ * Lines the player's message hands to other characters through a speech tag, as short excerpts.
+ * Tags naming the player (their persona name, I, je) are skipped; he/she stay, since the excerpt
+ * lets the narrator see whom the tag names.
+ */
+export function findVoicedLines(text: string, userName = ''): string[] {
+    const self = new Set(['i', 'je', 'you', 'tu', 'vous', 'we', 'nous', userName.trim().toLowerCase()].filter(Boolean));
+    const found: { at: number; excerpt: string }[] = [];
+    for (const re of VOICED_TAG_RES) {
+        for (const m of text.matchAll(re)) {
+            if (self.has(m[1].toLowerCase())) continue;
+            const end = m.index + m[0].length;
+            const start = Math.max(0, m.index - 40);
+            const excerpt = text.slice(start, Math.min(text.length, end + 40)).replace(/\s+/g, ' ').trim();
+            if (!found.some((f) => Math.abs(f.at - m.index) < 60)) found.push({ at: m.index, excerpt: `${start > 0 ? '…' : ''}${excerpt}…` });
+        }
+    }
+    return found
+        .sort((a, b) => a.at - b.at)
+        .slice(0, MAX_VOICED_EXAMPLES)
+        .map((f) => f.excerpt);
+}
+
 export function buildRetrievalQuery(latestUserMessage: string, snapshot: SnapshotRow | null): string {
     const terms: string[] = [];
     const seen = new Set<string>();
@@ -499,6 +539,7 @@ export function renderGmContext(input: RenderGmContextInput): string {
         bench,
         retrievedBeats,
         latestUserMessage,
+        userName = '',
         chatLang = 'en',
         pendingDirective,
         suppressedBans,
@@ -524,6 +565,18 @@ export function renderGmContext(input: RenderGmContextInput): string {
             isFr
                 ? `Directive immédiate du MJ (pour CE tour uniquement) : ${directiveText}`
                 : `Immediate director cue (for THIS turn only): ${directiveText}`,
+        );
+    }
+
+    // 0b. The player wrote lines for other characters ("'Come home,' she says"): the narrator tends to
+    // replay them or have the character answer her own line as if the player had said it.
+    const voiced = findVoicedLines(latestUserMessage, userName);
+    if (voiced.length) {
+        const examples = voiced.map((v) => `“${v}”`).join(', ');
+        sections.push(
+            isFr
+                ? `Le dernier message du joueur écrit aussi des répliques pour d'autres personnages (${examples}). Attribue chaque réplique à celui que son incise désigne : ces répliques ont DÉJÀ été dites. Ne les répète pas, et aucun personnage ne répond à sa propre réplique comme si le joueur l'avait dite. Enchaîne après elles.`
+                : `The player's last message also writes lines for other characters (${examples}). Each line belongs to whoever its speech tag names, and has ALREADY been said: do not repeat it, and no character answers their own line as if the player had said it. Continue from after them.`,
         );
     }
 
@@ -875,6 +928,7 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
             bench,
             retrievedBeats,
             latestUserMessage,
+            userName: ctx.prompt.names(db, chatId)?.userName ?? '',
             chatLang,
             pendingDirective,
             suppressedBans,
