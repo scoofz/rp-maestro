@@ -60,12 +60,13 @@ For each important NPC, the Showrunner keeps a public face, a hidden motive and 
 - **`/cmd <instruction>`** in the composer: a one-time note to the narrator for the next reply (*"/cmd Have the guard notice the forged papers"*).
 - **`/spotlight <NPC>`**: give a character the focus for the next reply (also available as a 🎤 button on NPC cards).
 - **GM Screen** (a panel in the conversation) with four tabs you can read and edit:
-  - **Scene**: location, time, weather, who is present, inventory, lasting details;
+  - **Scene**: location, time, weather, who is present, inventory, lasting details, and the **card digest** (see below, with a Re-analyse button);
   - **Cast**: active NPCs and their agendas, the spare-name bench;
   - **Memory**: consequence clocks, looming threats, off-screen events, key events (which you can mark as no longer true), Golden Turns;
   - **Slop**: the radar, the active bans, and the phrases learned from your swipes.
   - Its header also shows a **token counter**: roughly how many tokens the last turn and the whole chat sent to the cloud model (an estimate, characters ÷ 4, counted from the moment RP Maestro is installed).
 - Message buttons: **⭐ Pin Golden Turn** and **↻ Re-run Scribe**.
+- **Card digest**: cards from different sites bury plot hooks anywhere (inside appearance, backstory, creator notes, the greeting). When a chat starts, the local model (the Showrunner's) sorts the card and your persona into premise, character, your role, world, side characters, plot threads and the author's rules. The narrator gets it before the history (about 1,000 tokens a turn, stable, so prompt caching keeps working) and the Showrunner seeds its clocks from the plot threads. It runs again when the card or the persona changes; needs the Showrunner on and a local model or Showrunner profile set.
 
 English and French are detected automatically for each chat, so the briefing always matches the story's language. The interface itself is available in English and French.
 

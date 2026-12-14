@@ -57,6 +57,7 @@ const EN = {
     'toast.scribeQueuedTurn': 'Scribe re-run queued for turn #{seq}.',
     'toast.scribeErr': 'Could not run Scribe: {error}',
     'toast.showrunnerQueued': 'Showrunner queued.',
+    'toast.cardQueued': 'Card analysis queued.',
     'toast.sceneSaved': 'Scene saved.',
     'toast.npcSaved': 'NPC card saved.',
     'toast.npcRetired': 'NPC retired from active cast.',
@@ -80,6 +81,7 @@ const EN = {
     // Mutation labels
     'mut.scribe': 'Scribe',
     'mut.showrunner': 'Showrunner',
+    'mut.cardDigest': 'Card analysis',
     'mut.localMode': 'Local mode',
     'mut.reroll': 'Casting Oracle re-roll',
     'mut.culture': 'Culture pool',
@@ -121,6 +123,10 @@ const EN = {
     'scene.inventoryTitle': 'Inventory & Scene Items',
     'scene.inventoryLabel': 'Inventory:',
     'scene.itemsLabel': 'In scene:',
+    'scene.cardTitle': 'Card digest',
+    'scene.cardEmpty': 'Not analysed yet: the local model sorts the card and your persona when the chat starts (Showrunner on).',
+    'scene.cardBtn': 'Re-analyse',
+    'scene.cardAt': 'Sorted {date}. The narrator receives this before the history.',
 
     // Cast tab
     'cast.activeTitle': 'Active NPCs ({count})',
@@ -392,6 +398,7 @@ const FR: Record<I18nKey, string> = {
     'toast.scribeQueuedTurn': 'Scribe relancé pour le tour #{seq}.',
     'toast.scribeErr': 'Impossible de relancer le Scribe : {error}',
     'toast.showrunnerQueued': 'Showrunner lancé.',
+    'toast.cardQueued': 'Analyse de la fiche lancée.',
     'toast.sceneSaved': 'Scène enregistrée.',
     'toast.npcSaved': 'Fiche PNJ enregistrée.',
     'toast.npcRetired': 'PNJ retiré du cast actif.',
@@ -415,6 +422,7 @@ const FR: Record<I18nKey, string> = {
     // Mutation labels
     'mut.scribe': 'Scribe',
     'mut.showrunner': 'Showrunner',
+    'mut.cardDigest': 'Analyse de la fiche',
     'mut.localMode': 'Mode local',
     'mut.reroll': 'Re-roll Casting Oracle',
     'mut.culture': 'Pool culturel',
@@ -456,6 +464,10 @@ const FR: Record<I18nKey, string> = {
     'scene.inventoryTitle': 'Inventaire & Objets en scène',
     'scene.inventoryLabel': 'Inventaire :',
     'scene.itemsLabel': 'En scène :',
+    'scene.cardTitle': 'Fiche analysée',
+    'scene.cardEmpty': "Pas encore analysée : le modèle local trie la fiche et ton persona au début du chat (Showrunner activé).",
+    'scene.cardBtn': 'Réanalyser',
+    'scene.cardAt': 'Triée le {date}. Le narrateur la reçoit avant l’historique.',
 
     // Cast tab
     'cast.activeTitle': 'PNJ actifs ({count})',

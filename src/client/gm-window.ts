@@ -313,6 +313,19 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
                     </div>
                 </div>
 
+                <details class="rpm-card">
+                    <summary class="rpm-card-title">${esc(tr('scene.cardTitle'))}</summary>
+                    ${
+                        s.cardDigest
+                            ? `<p class="rpm-muted">${esc(tr('scene.cardAt', { date: new Date(s.cardDigest.at).toLocaleString() }))}</p>
+                               <div style="white-space: pre-wrap">${esc(s.cardDigest.text.replace(/^<\/?story_bible>\n?/gm, ''))}</div>`
+                            : `<p class="rpm-muted">${esc(tr('scene.cardEmpty'))}</p>`
+                    }
+                    <button type="button" class="cl-cwin-btn-text rpm-mini-btn" data-rpm-action="card-digest">
+                        <i class="fa-solid fa-id-card" aria-hidden="true"></i> ${esc(tr('scene.cardBtn'))}
+                    </button>
+                </details>
+
                 ${
                     inv.length || sceneItems.length
                         ? `
@@ -881,6 +894,14 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
                             });
                         },
                         { toast: tr('toast.showrunnerQueued') },
+                    );
+                } else if (action === 'card-digest') {
+                    void runMutation(
+                        'mut.cardDigest',
+                        async () => {
+                            await ctx.server.call(ROUTES.cardDigest(chatId), 'POST', {});
+                        },
+                        { toast: tr('toast.cardQueued') },
                     );
                 } else if (action === 'toggle-local') {
                     const nextMode = !state?.localMode;

@@ -14,7 +14,7 @@ import {
     hasSnapshotAt,
     insertBeats,
     listActiveBeats,
-    listCast,
+    listLiveCast,
     listGoldenTurns,
     listSceneSummaries,
     searchBeats,
@@ -28,6 +28,7 @@ import {
 import { migrations } from './migrations.ts';
 import { registerPromptPipeline } from './prompt.ts';
 import { registerTokenTally } from './token-tally.ts';
+import { createCardDigestEngine, registerCardDigestBlock } from './card-digest.ts';
 import { registerMaestroRoutes } from './routes.ts';
 import { createScribeEngine } from './scribe.ts';
 import { createShowrunnerEngine } from './showrunner.ts';
@@ -67,6 +68,8 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         },
     });
 
+    const cardDigest = createCardDigestEngine(ctx);
+
     // 2. Slow-Loop Showrunner Engine (Consequence Clocks, Conditional Fronts, NPC Agendas/Subtext)
     const showrunnerEngine = createShowrunnerEngine(ctx, {
         getSettings: readSettings,
@@ -75,8 +78,9 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         upsertFronts,
         listActiveBeats: (db, chatId, upToSeq) => listActiveBeats(ctx, db, chatId, upToSeq),
         insertBeats,
-        listCast,
+        listCast: (db, chatId) => listLiveCast(ctx, db, chatId),
         updateCastPsychology,
+        getStoryBible: (db, chatId) => cardDigest.get(db, chatId)?.data ?? null,
     });
 
     // 3. Async Post-Turn Scribe + Deterministic Slop & Cadence Auditor
@@ -86,7 +90,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         hasSnapshotAt,
         upsertSnapshot,
         insertBeats,
-        listCast,
+        listCast: (db, chatId) => listLiveCast(ctx, db, chatId),
         ensureBench: (db, chatId, culture, lang) => {
             const effectiveLang = lang ?? detectLang(db, chatId);
             const explicitCulture = getChatSlot(ctx, db, chatId).culturePool;
@@ -127,6 +131,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
     });
 
     registerTokenTally(ctx);
+    registerCardDigestBlock(ctx, cardDigest);
 
     // 4. Prefix-Stability Prompt Pipeline (Golden Turns + Scene Archive + Strided Trim + <gm_context>)
     registerPromptPipeline(ctx, {
@@ -135,7 +140,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         frontsAsOf: (db, chatId, upToSeq) => frontsAsOf(ctx, db, chatId, upToSeq),
         listGoldenTurns: (db, chatId, upToSeq) => listGoldenTurns(ctx, db, chatId, upToSeq),
         listSceneSummaries: (db, chatId, upToSeq) => listSceneSummaries(ctx, db, chatId, upToSeq),
-        listCast,
+        listCast: (db, chatId) => listLiveCast(ctx, db, chatId),
         ensureBench: (db, chatId, culture, lang) => {
             const effectiveLang = lang ?? detectLang(db, chatId);
             const explicitCulture = getChatSlot(ctx, db, chatId).culturePool;
@@ -156,7 +161,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
                 const names = ctx.prompt.names(db, chatId);
                 const actorNames = [
                     ...snap.scene.present_actors,
-                    ...listCast(db, chatId).map((c) => c.name),
+                    ...listLiveCast(ctx, db, chatId).map((c) => c.name),
                     names?.charName ?? '',
                     names?.userName ?? '',
                 ];
@@ -247,6 +252,11 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         getLearnedPhrases: learnedFor,
         enqueueScribe: (db, chatId, opts) => scribeEngine.enqueueScribe(db, chatId, opts),
         enqueueShowrunner: (db, chatId, opts) => showrunnerEngine.enqueueShowrunner(db, chatId, opts),
+        cardDigestText: (db, chatId) => {
+            const d = cardDigest.get(db, chatId);
+            return d ? { text: cardDigest.text(db, chatId), at: d.at } : null;
+        },
+        runCardDigest: (db, chatId) => cardDigest.ensure(db, chatId, true),
     });
 
     // 7. Library Change Feed Listener (Branch Inheritance + Auto-Trigger Async Scribe)
@@ -260,9 +270,21 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
                 if (typeof newChatId === 'string' && newChatId) {
                     try {
                         copyBranchState(ctx, db, r.branchOf.chatId, r.branchOf.seq, newChatId);
+                        const parentDigest = getChatSlot(ctx, db, r.branchOf.chatId).cardDigest;
+                        if (parentDigest) setChatSlot(ctx, db, newChatId, { cardDigest: parentDigest });
                     } catch {
                         // Never disrupt chat creation on non-critical copy failure
                     }
+                }
+                continue;
+            }
+
+            // A new chat: sort its card while the player reads the greeting
+            if (r.entity === 'chat' && r.op === 'created' && typeof r.ids?.[0] === 'string') {
+                try {
+                    cardDigest.ensure(db, r.ids[0]);
+                } catch {
+                    // best-effort; the prompt block retries
                 }
                 continue;
             }

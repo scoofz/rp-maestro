@@ -363,6 +363,40 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
         assert.equal(stAfterSwipe.body.cast.find((c) => c.name === 'Nora')?.agenda, null);
     });
 
+    it('forgets NPCs and psychology that came from a deleted turn', async () => {
+        const card = await sigma.session.importCard({ name: 'Cat', description: 'Novelist.', first_mes: 'She arrives late.' });
+        const created = await api(`/characters/${encodeURIComponent(card.id)}/chats`, 'POST', {
+            name: 'Delete Leak',
+            messages: [
+                { name: 'Cat', is_user: false, is_system: false, mes: 'She arrives late.', extra: {} },
+                { name: 'Tom', is_user: true, is_system: false, mes: 'Who else hated him?', extra: {} },
+                { name: 'Cat', is_user: false, is_system: false, mes: 'His drummer, Nathan Kovic.', extra: {} },
+            ],
+        });
+        const chatId = created.body.id;
+        const db = sigma.db();
+        db.prepare(
+            `INSERT INTO x_rp_maestro_cast (chat_id, npc_id, name, status, culture, seed_json, agenda, turns_since_spoke)
+             VALUES (?, 'scene_cat', 'Cat', 'active', 'en_modern', '{}', 'stall the detective', 0)`,
+        ).run(chatId);
+
+        const { updateCastPsychology } = await import('./_load-ts.mjs').then((m) => m.loadTs('src/server/db.ts'));
+        updateCastPsychology(db, chatId, [
+            { name: 'Cat', agenda: 'frame the drummer', surface_mask: '', hidden_motive: '', epistemic_blindspot: '' },
+            { name: 'Nathan Kovic', agenda: 'hide the surgery', surface_mask: '', hidden_motive: '', epistemic_blindspot: '' },
+        ], created.body.messages[2].id, 'x');
+
+        const names = async () => (await ext(`/chats/${encodeURIComponent(chatId)}/state`)).body.cast.map((c) => c.name);
+        assert.ok((await names()).includes('Nathan Kovic'));
+        // the base row is not rewritten: turn-born psychology lives in the versioned fronts overlay
+        assert.equal(db.prepare("SELECT agenda FROM x_rp_maestro_cast WHERE chat_id = ? AND npc_id = 'scene_cat'").get(chatId).agenda, 'stall the detective');
+
+        assert.equal((await api(`/chats/${encodeURIComponent(chatId)}/messages/2`, 'DELETE')).status, 200);
+        const after = await names();
+        assert.equal(after.includes('Nathan Kovic'), false);
+        assert.ok(after.includes('Cat'));
+    });
+
     it('client bundle dist/client/index.js initializes cleanly in Sigma page host in both EN and FR and disposes cleanly', async () => {
         const page = await sigma.session.page();
         try {

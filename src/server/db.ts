@@ -191,6 +191,10 @@ export function getChatSlot(ctx: ServerContext, db: Database, chatId: string): M
                 : [],
             pendingDirective,
             tokens: raw.tokens && typeof raw.tokens === 'object' && Number.isFinite(raw.tokens.turns) ? raw.tokens : undefined,
+            cardDigest:
+                raw.cardDigest && typeof raw.cardDigest.hash === 'string' && raw.cardDigest.data
+                    ? raw.cardDigest
+                    : undefined,
         };
     } catch {
         return { localMode: false, suppressedBans: [], pendingDirective: null };
@@ -595,6 +599,15 @@ export function listCast(db: Database, chatId: string): CastNpcRow[] {
         .map(parseCastRow);
 }
 
+/** Cast minus NPCs first seen in a message that has since left the chat (deleted or hidden turn). */
+export function listLiveCast(ctx: ServerContext, db: Database, chatId: string): CastNpcRow[] {
+    const cast = listCast(db, chatId);
+    if (!cast.some((c) => c.introduced_msg_id !== null)) return cast;
+    const live = new Set(getActiveTimeline(ctx, db, chatId).map((e) => e.msgId));
+    // ponytail: message id only, so an NPC from a discarded swipe of a kept message stays; add a digest check if that bites
+    return cast.filter((c) => c.introduced_msg_id === null || live.has(c.introduced_msg_id));
+}
+
 export function upsertCastNpc(db: Database, row: CastNpcRow): void {
     db.prepare(`
         INSERT INTO ${TABLES.cast} (
@@ -631,19 +644,20 @@ export function upsertCastNpc(db: Database, row: CastNpcRow): void {
     );
 }
 
+/**
+ * Story-born NPCs named by the Showrunner join the cast, tied to the turn that named them so they
+ * leave with it. Psychology for NPCs already in the cast is NOT written here: it lives in the
+ * versioned `fronts.npc_psychology` overlay, so deleting or swiping a turn rolls it back.
+ */
 export function updateCastPsychology(
     db: Database,
     chatId: string,
     updates: readonly ShowrunnerNpcUpdate[],
+    anchorMsgId: number | null = null,
+    digest: string | null = null,
 ): void {
     if (!updates.length) return;
     const cast = listCast(db, chatId);
-
-    const updateStmt = db.prepare(`
-        UPDATE ${TABLES.cast}
-        SET agenda = ?, surface_mask = ?, hidden_motive = ?, epistemic_blindspot = ?
-        WHERE chat_id = ? AND npc_id = ?
-    `);
 
     for (const upd of updates) {
         const norm = normalizeForMatch(upd.name);
@@ -653,34 +667,23 @@ export function updateCastPsychology(
                 normalizeForMatch(c.name) === norm ||
                 normalizeForMatch(c.name).split(' ')[0] === norm,
         );
-        if (existing) {
-            updateStmt.run(
-                upd.agenda || existing.agenda,
-                upd.surface_mask || existing.surface_mask,
-                upd.hidden_motive || existing.hidden_motive,
-                upd.epistemic_blindspot || existing.epistemic_blindspot,
-                chatId,
-                existing.npc_id,
-            );
-        } else {
-            // Create active cast entry for story-born NPCs introduced organically
-            const npcId = `npc_${norm.replace(/\s+/g, '_').slice(0, 28)}`;
-            upsertCastNpc(db, {
-                chat_id: chatId,
-                npc_id: npcId,
-                name: upd.name.trim(),
-                status: 'active',
-                culture: 'fr_modern',
-                seed: { age_hint: '', role_hint: '', quirk: '', voice_tic: '' },
-                agenda: upd.agenda || null,
-                surface_mask: upd.surface_mask || null,
-                hidden_motive: upd.hidden_motive || null,
-                epistemic_blindspot: upd.epistemic_blindspot || null,
-                turns_since_spoke: 0,
-                introduced_msg_id: null,
-                introduced_digest: null,
-            });
-        }
+        if (existing) continue;
+        const npcId = `npc_${norm.replace(/\s+/g, '_').slice(0, 28)}`;
+        upsertCastNpc(db, {
+            chat_id: chatId,
+            npc_id: npcId,
+            name: upd.name.trim(),
+            status: 'active',
+            culture: 'fr_modern',
+            seed: { age_hint: '', role_hint: '', quirk: '', voice_tic: '' },
+            agenda: upd.agenda || null,
+            surface_mask: upd.surface_mask || null,
+            hidden_motive: upd.hidden_motive || null,
+            epistemic_blindspot: upd.epistemic_blindspot || null,
+            turns_since_spoke: 0,
+            introduced_msg_id: anchorMsgId,
+            introduced_digest: digest,
+        });
     }
 }
 
@@ -772,15 +775,16 @@ export function autoEnrollSceneActors(
         // Ignore if getChatRow unavailable
     }
 
-    const cast = listCast(db, chatId);
+    const cast = listLiveCast(ctx, db, chatId);
     const existingNorms = new Set<string>();
     const existingFirsts = new Set<string>();
     for (const c of cast) {
         const full = normalizeForMatch(c.name);
         if (full) {
             existingNorms.add(full);
+            // a spare bench name sharing a first name must not block the real character
             const first = full.split(' ')[0];
-            if (first && first.length >= 3) existingFirsts.add(first);
+            if (c.status !== 'bench' && first && first.length >= 3) existingFirsts.add(first);
         }
     }
 

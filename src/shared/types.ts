@@ -56,6 +56,25 @@ export interface MaestroChatSlot {
     suppressedBans?: string[];
     pendingDirective?: PendingDirective | null;
     tokens?: TokenTally;
+    cardDigest?: CardDigest;
+}
+
+/** The character card and player persona, sorted by the local model into what the story needs. */
+export interface CardDigestData {
+    premise: string;
+    character: { identity: string; personality: string; wants: string; secrets: string; voice: string };
+    player: { role: string; relationship: string; known_facts: string };
+    world: string;
+    npcs: Array<{ name: string; role: string }>;
+    threads: string[];
+    rules: string[];
+}
+
+export interface CardDigest {
+    /** Hash of the card + persona text it was made from: a different hash means it is stale. */
+    hash: string;
+    at: number;
+    data: CardDigestData;
 }
 
 /** Estimated tokens the cloud model was sent and wrote in this chat, since RP Maestro started counting. */
@@ -333,6 +352,7 @@ export interface MaestroChatStatePayload {
     /** Phrases learned from the user's swipes/edits, minus this chat's suppressed bans. */
     learnedPhrases: string[];
     tokens: TokenTally | null;
+    cardDigest: { text: string; at: number } | null;
 }
 
 export function createEmptySceneState(): SceneState {

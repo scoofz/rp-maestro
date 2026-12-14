@@ -28,6 +28,7 @@ import {
     invalidateBeat,
     listActiveBeats,
     listCast,
+    listLiveCast,
     listGoldenTurns,
     setChatSlot,
     stateAsOf,
@@ -42,6 +43,8 @@ export interface RouteDeps {
     getLastRoute(chatId: string): RouteInfo | null;
     enqueueScribe(db: Database, chatId: string, opts?: { force?: boolean; targetSeq?: number }): void;
     enqueueShowrunner(db: Database, chatId: string, opts?: { force?: boolean }): void;
+    cardDigestText(db: Database, chatId: string): { text: string; at: number } | null;
+    runCardDigest(db: Database, chatId: string): void;
 }
 
 function reportStateUpdated(ctx: ServerContext, db: Database, chatId: string): void {
@@ -116,7 +119,7 @@ export function registerMaestroRoutes(
         const snapshot = stateAsOf(ctx, req.db, chatId);
         const beats = listActiveBeats(ctx, req.db, chatId, undefined, { includeInvalidated: true });
         const fronts = frontsAsOf(ctx, req.db, chatId);
-        const cast = applyVersionedCastPsychology(listCast(req.db, chatId), fronts);
+        const cast = applyVersionedCastPsychology(listLiveCast(ctx, req.db, chatId), fronts);
         const goldenTurns = listGoldenTurns(ctx, req.db, chatId).map(({ text: _text, ...rest }) => rest);
 
         const payload: MaestroChatStatePayload = {
@@ -136,6 +139,7 @@ export function registerMaestroRoutes(
             fronts,
             learnedPhrases: deps.getLearnedPhrases(req.db, chatId),
             tokens: slot.tokens ?? null,
+            cardDigest: deps.cardDigestText(req.db, chatId),
         };
         res.json(payload);
     });
@@ -223,6 +227,12 @@ export function registerMaestroRoutes(
     router.post('/chats/:chatId/showrunner', ctx.requireChat, (req, res) => {
         const chatId = req.params.chatId;
         deps.enqueueShowrunner(req.db, chatId, { force: true });
+        res.json({ ok: true, queued: true });
+    });
+
+    // POST /chats/:chatId/card-digest — re-sort the character card and persona
+    router.post('/chats/:chatId/card-digest', ctx.requireChat, (req, res) => {
+        deps.runCardDigest(req.db, req.params.chatId);
         res.json({ ok: true, queued: true });
     });
 
