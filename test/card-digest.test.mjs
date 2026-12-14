@@ -129,4 +129,13 @@ describe('card digest on a real Sigma host', async () => {
         assert.ok(bible < greeting, 'before the history');
         assert.equal(seen.length, 1, 'a fresh digest is not asked again');
     });
+
+    it('preserves trailing fields when digest JSON is wrapped in markdown fences', async () => {
+        const { parseDigest } = await loadTs('src/server/card-digest.ts');
+        const fenced = '```json\n' + JSON.stringify(DIGEST) + '\n```';
+        const parsed = parseDigest(fenced);
+        assert.ok(parsed, 'fenced JSON should parse');
+        assert.deepEqual(parsed.rules, DIGEST.rules, 'closing fence must not truncate the last field');
+        assert.deepEqual(parsed.threads, DIGEST.threads.filter(Boolean));
+    });
 });

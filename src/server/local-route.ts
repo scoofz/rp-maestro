@@ -55,6 +55,7 @@ export async function callLocalWithMacFallback(
     signal?: AbortSignal,
     onSwitch?: (note: string) => void,
     now: () => number = Date.now,
+    firstTokenBudgetMs: number = LINUX_FIRST_TOKEN_BUDGET_MS,
 ): Promise<{ content: string; target: LocalCallTarget }> {
     const linux = linuxUrl.trim();
     const mac = macUrl.trim();
@@ -73,7 +74,7 @@ export async function callLocalWithMacFallback(
     }
     try {
         const content = await call(linux, {
-            firstTokenTimeoutMs: LINUX_FIRST_TOKEN_BUDGET_MS,
+            firstTokenTimeoutMs: firstTokenBudgetMs,
             stallIsFatal: true,
         }, false);
         return { content, target: { url: linux, viaMac: false } };

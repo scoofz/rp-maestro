@@ -386,15 +386,22 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
             { name: 'Nathan Kovic', agenda: 'hide the surgery', surface_mask: '', hidden_motive: '', epistemic_blindspot: '' },
         ], created.body.messages[2].id, 'x');
 
-        const names = async () => (await ext(`/chats/${encodeURIComponent(chatId)}/state`)).body.cast.map((c) => c.name);
+        const names = async (id = chatId) => (await ext(`/chats/${encodeURIComponent(id)}/state`)).body.cast.map((c) => c.name);
         assert.ok((await names()).includes('Nathan Kovic'));
         // the base row is not rewritten: turn-born psychology lives in the versioned fronts overlay
         assert.equal(db.prepare("SELECT agenda FROM x_rp_maestro_cast WHERE chat_id = ? AND npc_id = 'scene_cat'").get(chatId).agenda, 'stall the detective');
+
+        // Forking BEFORE deleting must preserve story-born Nathan Kovic in the branched chat (remapped msgId)
+        const forked = await api(`/chats/${encodeURIComponent(chatId)}/branch`, 'POST', { seq: 2 });
+        assert.equal(forked.status, 200);
+        const branchId = forked.body.id;
+        assert.ok((await names(branchId)).includes('Nathan Kovic'), 'story-born NPC must survive branchOf fork');
 
         assert.equal((await api(`/chats/${encodeURIComponent(chatId)}/messages/2`, 'DELETE')).status, 200);
         const after = await names();
         assert.equal(after.includes('Nathan Kovic'), false);
         assert.ok(after.includes('Cat'));
+        assert.ok((await names(branchId)).includes('Nathan Kovic'), 'branch keeps its own remapped NPC');
     });
 
     it('client bundle dist/client/index.js initializes cleanly in Sigma page host in both EN and FR and disposes cleanly', async () => {

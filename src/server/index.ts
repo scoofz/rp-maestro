@@ -130,7 +130,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         },
     });
 
-    registerTokenTally(ctx);
+    registerTokenTally(ctx, (chatId) => adapterHandle.getLastRoute(chatId));
     registerCardDigestBlock(ctx, cardDigest);
 
     // 4. Prefix-Stability Prompt Pipeline (Golden Turns + Scene Archive + Strided Trim + <gm_context>)
@@ -289,10 +289,10 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
                 continue;
             }
 
-            // Completed assistant message trigger
+            // Completed assistant message trigger (and re-learn on message delete too)
             if (
                 r.entity === 'message' &&
-                (r.op === 'created' || r.op === 'updated') &&
+                (r.op === 'created' || r.op === 'updated' || r.op === 'deleted') &&
                 typeof r.chatId === 'string' &&
                 r.chatId
             ) {

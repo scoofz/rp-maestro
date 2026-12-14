@@ -64,7 +64,7 @@ if (fs.existsSync(styleSrc)) {
 
 fs.writeFileSync(
     path.join(dist, 'package.json'),
-    JSON.stringify({ type: 'module', license: 'MIT' }, null, 2) + '\n',
+    JSON.stringify({ type: 'module', license: 'PolyForm-Noncommercial-1.0.0' }, null, 2) + '\n',
     'utf8',
 );
 

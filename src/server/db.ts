@@ -994,7 +994,18 @@ export function copyBranchState(
     toChatId: string,
 ): void {
     const sourceTimeline = getActiveTimeline(ctx, db, fromChatId, fromSeq);
+    const destTimeline = getActiveTimeline(ctx, db, toChatId);
     const activeSourceMsgIds = new Set(sourceTimeline.map((e) => e.msgId));
+    const destMsgIdBySeq = new Map(destTimeline.map((e) => [e.seq, e.msgId]));
+    const msgIdMap = new Map<number, number>();
+    for (const entry of sourceTimeline) {
+        const mapped = destMsgIdBySeq.get(entry.seq);
+        if (mapped !== undefined) msgIdMap.set(entry.msgId, mapped);
+    }
+    const remapMsgId = (id: number | null): number | null => {
+        if (id === null) return null;
+        return msgIdMap.get(id) ?? null;
+    };
 
     const tx = db.transaction(() => {
         db.prepare(`
@@ -1008,16 +1019,39 @@ export function copyBranchState(
             WHERE chat_id = ? AND seq <= ?
         `).run(toChatId, fromChatId, fromSeq);
 
-        db.prepare(`
+        const sourceBeats = db
+            .prepare(
+                `SELECT seq, digest, kind, summary, evidence_quote,
+                        entities_json, visibility, witnesses_json, invalidated_at_msg_id, created_at
+                 FROM ${TABLES.beats}
+                 WHERE chat_id = ? AND seq <= ?`,
+            )
+            .all(fromChatId, fromSeq) as Array<Record<string, unknown>>;
+        const insBeat = db.prepare(`
             INSERT INTO ${TABLES.beats} (
                 chat_id, seq, digest, kind, summary, evidence_quote,
                 entities_json, visibility, witnesses_json, invalidated_at_msg_id, created_at
-            )
-            SELECT ?, seq, digest, kind, summary, evidence_quote,
-                   entities_json, visibility, witnesses_json, invalidated_at_msg_id, created_at
-            FROM ${TABLES.beats}
-            WHERE chat_id = ? AND seq <= ?
-        `).run(toChatId, fromChatId, fromSeq);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const b of sourceBeats) {
+            const rawInv =
+                b.invalidated_at_msg_id !== null && b.invalidated_at_msg_id !== undefined
+                    ? Number(b.invalidated_at_msg_id)
+                    : null;
+            insBeat.run(
+                toChatId,
+                b.seq,
+                b.digest,
+                b.kind,
+                b.summary,
+                b.evidence_quote,
+                b.entities_json,
+                b.visibility,
+                b.witnesses_json,
+                remapMsgId(rawInv),
+                b.created_at,
+            );
+        }
 
         db.prepare(`
             INSERT OR IGNORE INTO ${TABLES.goldenTurns} (chat_id, seq, digest, note, created_at)
@@ -1026,12 +1060,37 @@ export function copyBranchState(
             WHERE chat_id = ? AND seq <= ?
         `).run(toChatId, fromChatId, fromSeq);
 
-        db.prepare(`
+        const sourceFronts = db
+            .prepare(
+                `SELECT seq, digest, fronts_json, updated_at
+                 FROM ${TABLES.fronts}
+                 WHERE chat_id = ? AND seq <= ?`,
+            )
+            .all(fromChatId, fromSeq) as Array<{
+            seq: number;
+            digest: string;
+            fronts_json: string;
+            updated_at: number;
+        }>;
+        const insFront = db.prepare(`
             INSERT OR IGNORE INTO ${TABLES.fronts} (chat_id, seq, digest, fronts_json, updated_at)
-            SELECT ?, seq, digest, fronts_json, updated_at
-            FROM ${TABLES.fronts}
-            WHERE chat_id = ? AND seq <= ?
-        `).run(toChatId, fromChatId, fromSeq);
+            VALUES (?, ?, ?, ?, ?)
+        `);
+        for (const f of sourceFronts) {
+            const parsed = safeJson<FrontsState>(f.fronts_json, createEmptyFrontsState());
+            const remapped: FrontsState = {
+                ...parsed,
+                pressures: (parsed.pressures ?? []).map((p) => ({
+                    ...p,
+                    created_msg_id: msgIdMap.get(p.created_msg_id) ?? p.created_msg_id,
+                })),
+                offscreen_log: (parsed.offscreen_log ?? []).map((ev) => ({
+                    ...ev,
+                    msg_id: msgIdMap.get(ev.msg_id) ?? ev.msg_id,
+                })),
+            };
+            insFront.run(toChatId, f.seq, f.digest, JSON.stringify(remapped), f.updated_at);
+        }
 
         const sourceCast = listCast(db, fromChatId);
         for (const npc of sourceCast) {
@@ -1040,7 +1099,11 @@ export function copyBranchState(
                 npc.introduced_msg_id === null ||
                 activeSourceMsgIds.has(npc.introduced_msg_id);
             if (!keep) continue;
-            upsertCastNpc(db, { ...npc, chat_id: toChatId });
+            upsertCastNpc(db, {
+                ...npc,
+                chat_id: toChatId,
+                introduced_msg_id: remapMsgId(npc.introduced_msg_id),
+            });
         }
 
         const slot = getChatSlot(ctx, db, fromChatId);

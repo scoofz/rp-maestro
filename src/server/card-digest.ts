@@ -224,7 +224,7 @@ export function createCardDigestEngine(ctx: ServerContext): CardDigestEngine {
                 );
                 return answer.content;
             } catch (err) {
-                if (signal.aborted || !settings.linuxUrl.trim()) throw err;
+                if (signal.aborted || (!settings.linuxUrl.trim() && !settings.macFallbackUrl.trim())) throw err;
             }
         }
         const routed = await callLocalWithMacFallback(
@@ -238,6 +238,9 @@ export function createCardDigestEngine(ctx: ServerContext): CardDigestEngine {
                     timeoutMs: 300_000,
                 }),
             signal,
+            undefined,
+            Date.now,
+            120_000,
         );
         return routed.content;
     }
@@ -301,12 +304,14 @@ export function registerCardDigestBlock(ctx: ServerContext, engine: CardDigestEn
         position: 'pre_history',
         role: 'system',
         order: 40,
-        text: ({ db, chatId }) => {
+        text: ({ db, chatId, dryRun }) => {
             if (!getSettings(ctx, db).enableShowrunner) return '';
-            try {
-                engine.ensure(db, chatId);
-            } catch {
-                // the block never breaks a prompt build
+            if (!dryRun) {
+                try {
+                    engine.ensure(db, chatId);
+                } catch {
+                    // the block never breaks a prompt build
+                }
             }
             return engine.text(db, chatId) ? '{{maestro_card}}' : '';
         },

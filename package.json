@@ -3,7 +3,7 @@
   "version": "1.5.0",
   "description": "Native Project Sigma extension: Dual-LLM hybrid RP engine (NanoGPT + local Linux fallback), versioned memory, Casting Oracle, and Anti-Slop suite.",
   "type": "module",
-  "license": "MIT",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit",

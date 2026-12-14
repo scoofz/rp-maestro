@@ -65,5 +65,12 @@ describe('token tally on a real Sigma host', async () => {
         assert.equal(t.turns, 1);
         assert.equal(t.lastCompletion, Math.ceil(REPLY.length / 4));
         assert.ok(t.lastPrompt > 0 && t.prompt === t.lastPrompt);
+
+        // Impersonate followed by a local-mode turn must NOT bill the local turn to cloud tokens
+        const imp = await api(`/chats/${encodeURIComponent(chatId)}/generate`, 'POST', { mode: 'impersonate', profileId: profile.body.id });
+        assert.equal(imp.status, 200);
+        await sigma.session.ext('rp-maestro')(`/chats/${encodeURIComponent(chatId)}/local-mode`, 'POST', { localMode: true });
+        await api(`/chats/${encodeURIComponent(chatId)}/generate`, 'POST', { mode: 'append', profileId: profile.body.id });
+        assert.equal((await state()).body.tokens.turns, 1, 'local turn after impersonate must not increment cloud tally');
     });
 });

@@ -137,7 +137,7 @@ The code lives in `src/server` (prompt building, Scribe, Showrunner, routing, an
 
 ## License
 
-[MIT](./LICENSE). The Web Search extension in `extras/web-search` is a port of SillyTavern's and keeps its [AGPL-3.0](./extras/web-search/LICENSE) licence.
+[PolyForm Noncommercial 1.0.0](./LICENSE) (personal and non-commercial use only). The Web Search extension in `extras/web-search` is a port of SillyTavern's and keeps its [AGPL-3.0](./extras/web-search/LICENSE) licence.
 
 
 ## Like my Work? 

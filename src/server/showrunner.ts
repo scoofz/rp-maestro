@@ -224,7 +224,7 @@ function closeJsonFragment(fragment: string): Record<string, unknown> | null {
  */
 export function repairTruncatedJson(raw: string): Record<string, unknown> | null {
     let cleaned = stripThinkAndFences(raw);
-    cleaned = cleaned.replace(/^```(?:json)?\s*\n?/i, '').trim();
+    cleaned = cleaned.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
     const start = cleaned.indexOf('{');
     if (start < 0) return null;
     const slice = cleaned.slice(start);
