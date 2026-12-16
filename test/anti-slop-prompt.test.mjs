@@ -13,8 +13,16 @@ const { generateNpcSeed, isPhoneticCollision, normalizeForMatch } =
     await loadTs('src/server/casting-oracle.ts');
 const { stripPresenceHeader, analyzeSlopAndCadence } =
     await loadTs('src/server/slop-auditor.ts');
-const { trimHistoryStrided, renderGmContext, renderStyleAnchors, renderArchive, dedupeAndFilterScars, selectCloudRestMotifs } =
-    await loadTs('src/server/prompt.ts');
+const {
+    trimHistoryStrided,
+    renderGmContext,
+    renderStyleAnchors,
+    renderArchive,
+    dedupeAndFilterScars,
+    selectCloudRestMotifs,
+    prepareImpersonatePrompt,
+    buildImpersonateGuard,
+} = await loadTs('src/server/prompt.ts');
 const { parseScribeJson, callDirectLinuxScribe, clearScribeEndpointTierCache, mergeScars } = await loadTs('src/server/scribe.ts');
 const {
     parseShowrunnerJson,
@@ -1463,5 +1471,77 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
             suppressedBans: ['suppressed motif'],
         });
         assert.ok(gmFr.includes('Détails surexploités à mettre au repos pour les prochains tours (utilise des images neuves) :'));
+    });
+});
+
+describe('Impersonate POV guard (`prepareImpersonatePrompt`)', () => {
+    it('strips <gm_context> and <style_anchors> even when joinSystem merged them, keeps <story_archive> & impersonateInstruction, and appends EN guard', () => {
+        const messages = [
+            {
+                role: 'system',
+                content: [
+                    'You play Nova in an ongoing story with Tom.',
+                    '<style_anchors>\nReference excerpts:\n- [Turn #1] "Nova smiled."\n</style_anchors>',
+                    '<story_archive>\nChronicle of completed scenes:\n- [Turn #2] They left the medical bay.\n</story_archive>',
+                ].join('\n\n'),
+            },
+            { role: 'user', content: 'I check the lock on the door.' },
+            { role: 'assistant', content: 'Nova watches from the window, arms crossed.' },
+            {
+                role: 'system',
+                content: [
+                    '<gm_context>\nPassive GM reference only — never chain questions or act/decide for the user.\nSecret motive: hide the key.\n</gm_context>',
+                    "It is Tom's turn. Give ONLY their next message, in their own voice, as their reply to Nova.",
+                ].join('\n\n'),
+            },
+        ];
+
+        const out = prepareImpersonatePrompt(messages, {
+            userName: 'Tom',
+            charName: 'Nova',
+            chatLang: 'en',
+        });
+
+        const joined = out.map((m) => m.content).join('\n---\n');
+        assert.equal(joined.includes('<gm_context>'), false);
+        assert.equal(joined.includes('never chain questions or act/decide for the user'), false);
+        assert.equal(joined.includes('Secret motive'), false);
+        assert.equal(joined.includes('<style_anchors>'), false);
+        assert.ok(joined.includes('<story_archive>'), 'Archive chronicle should be preserved');
+        assert.ok(joined.includes("It is Tom's turn."), 'Sigma impersonateInstruction should be preserved');
+        assert.ok(joined.includes('<impersonate_guard>'));
+        assert.ok(joined.includes('WRITE STRICTLY AS Tom (THE PLAYER), NOT AS Nova'));
+        // Should merge guard into the trailing system message rather than creating adjacent system messages
+        assert.equal(out[out.length - 1].role, 'system');
+        assert.equal(out[out.length - 2].role, 'assistant');
+    });
+
+    it('drops standalone <gm_context>/<style_anchors> system messages and appends FR guard when chatLang is fr', () => {
+        const messages = [
+            { role: 'system', content: '<style_anchors>\nExtraits\n</style_anchors>' },
+            { role: 'user', content: 'Je pousse la porte.' },
+            { role: 'assistant', content: 'Claire lève les yeux de son établi.' },
+            { role: 'system', content: '<gm_context>\nRéférence passive du MJ uniquement\n</gm_context>' },
+        ];
+
+        const out = prepareImpersonatePrompt(messages, {
+            userName: 'Luc',
+            charName: 'Claire',
+            chatLang: 'fr',
+        });
+
+        assert.equal(out.length, 3); // user, assistant, new trailing system guard
+        assert.equal(out[0].role, 'user');
+        assert.equal(out[1].role, 'assistant');
+        assert.equal(out[2].role, 'system');
+        assert.ok(out[2].content.includes('VERROU POV — ÉCRIS STRICTEMENT EN TANT QUE Luc (LE JOUEUR), PAS EN TANT QUE Claire'));
+        assert.equal(out[2].content.includes('<gm_context>'), false);
+    });
+
+    it('falls back to generic labels when userName/charName are empty', () => {
+        const en = buildImpersonateGuard({ userName: '', charName: '', chatLang: 'en' });
+        assert.ok(en.includes('WRITE STRICTLY AS the user (THE PLAYER), NOT AS the character'));
+        const fr = buildImpersonateGuard({ userName: '', charName: '', chatLang: 'fr' });
+        assert.ok(fr.includes('ÉCRIS STRICTEMENT EN TANT QUE le joueur (LE JOUEUR), PAS EN TANT QUE le personnage'));
     });
 });

@@ -21,9 +21,16 @@ const { startSigma } = await import(pathToFileURL('/Volumes/SSD4/Work/Silly Tave
 
 describe('token tally on a real Sigma host', async () => {
     const REPLY = 'La clochette tinta deux fois.';
+    const capturedBodies = [];
     const upstream = http.createServer((req, res) => {
-        req.resume();
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
         req.on('end', () => {
+            try {
+                capturedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            } catch {
+                capturedBodies.push(null);
+            }
             res.writeHead(200, { 'content-type': 'text/event-stream' });
             res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: REPLY } }] })}\n\n`);
             res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
@@ -66,9 +73,17 @@ describe('token tally on a real Sigma host', async () => {
         assert.equal(t.lastCompletion, Math.ceil(REPLY.length / 4));
         assert.ok(t.lastPrompt > 0 && t.prompt === t.lastPrompt);
 
-        // Impersonate followed by a local-mode turn must NOT bill the local turn to cloud tokens
+        // Impersonate followed by a local-mode turn must NOT bill the local turn to cloud tokens,
+        // AND the real wire prompt sent on impersonate must strip <gm_context> and inject <impersonate_guard>
         const imp = await api(`/chats/${encodeURIComponent(chatId)}/generate`, 'POST', { mode: 'impersonate', profileId: profile.body.id });
         assert.equal(imp.status, 200);
+        const impBody = capturedBodies[capturedBodies.length - 1];
+        const impJoined = (impBody?.messages || []).map((m) => m.content).join('\n\n');
+        assert.equal(impJoined.includes('<gm_context>'), false, 'Real impersonate wire prompt must strip <gm_context>');
+        assert.equal(impJoined.includes('<style_anchors>'), false, 'Real impersonate wire prompt must strip <style_anchors>');
+        assert.ok(impJoined.includes('<impersonate_guard>'), 'Real impersonate wire prompt must include <impersonate_guard>');
+        assert.ok(impJoined.includes('Claire'), 'Impersonate guard must name the character');
+
         await sigma.session.ext('rp-maestro')(`/chats/${encodeURIComponent(chatId)}/local-mode`, 'POST', { localMode: true });
         await api(`/chats/${encodeURIComponent(chatId)}/generate`, 'POST', { mode: 'append', profileId: profile.body.id });
         assert.equal((await state()).body.tokens.turns, 1, 'local turn after impersonate must not increment cloud tally');

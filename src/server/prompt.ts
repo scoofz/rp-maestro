@@ -815,6 +815,79 @@ export function renderGmContext(input: RenderGmContextInput): string {
     return `<gm_context>\n${passiveHeader}\n\n${sections.join('\n\n')}\n</gm_context>`;
 }
 
+export interface ImpersonatePromptOptions {
+    userName: string;
+    charName: string;
+    chatLang: ChatLang;
+}
+
+const IMPERSONATE_STRIP_BLOCK_RE = /<(?:gm_context|style_anchors)>[\s\S]*?<\/(?:gm_context|style_anchors)>/g;
+
+export function buildImpersonateGuard(opts: ImpersonatePromptOptions): string {
+    const isFr = opts.chatLang === 'fr';
+    const userLabel = opts.userName.trim() || (isFr ? 'le joueur' : 'the user');
+    const charLabel = opts.charName.trim() || (isFr ? 'le personnage' : 'the character');
+
+    if (isFr) {
+        return [
+            '<impersonate_guard>',
+            `VERROU POV — ÉCRIS STRICTEMENT EN TANT QUE ${userLabel} (LE JOUEUR), PAS EN TANT QUE ${charLabel}.`,
+            `- Ignore pour ce tour uniquement les consignes précédentes demandant d'incarner ${charLabel} : tu rédiges le prochain message de ${userLabel} en réponse à ${charLabel}.`,
+            `- Décris UNIQUEMENT les paroles, actions et pensées de ${userLabel}.`,
+            `- N'écris JAMAIS les dialogues, réactions, gestes ou pensées de ${charLabel} ni d'aucun autre PNJ — arrête-toi dès que ${userLabel} a fini d'agir ou de parler.`,
+            `- Reprends la personne narrative (1re/3e personne) et la longueur habituellement concise des précédents messages de ${userLabel}.`,
+            '</impersonate_guard>',
+        ].join('\n');
+    }
+
+    return [
+        '<impersonate_guard>',
+        `POV OVERRIDE — WRITE STRICTLY AS ${userLabel} (THE PLAYER), NOT AS ${charLabel}.`,
+        `- Ignore earlier GM/character-role instructions to play ${charLabel} for this turn only: you are drafting ${userLabel}'s next message in reply to ${charLabel}.`,
+        `- Describe ONLY ${userLabel}'s own words, actions, and internal thoughts.`,
+        `- NEVER write dialogue, reactions, movements, or thoughts for ${charLabel} or any other NPC — stop as soon as ${userLabel} finishes acting or speaking.`,
+        `- Match the narrative person (first/third person) and typical concise length of ${userLabel}'s previous messages.`,
+        '</impersonate_guard>',
+    ].join('\n');
+}
+
+/**
+ * Shapes the assembled prompt for Project Sigma's "Write my next message for me" (`impersonate`) trigger:
+ * 1. Strips `<gm_context>` (which instructs "never act/decide for the user" and leaks NPC agendas/hidden motives)
+ *    and `<style_anchors>` (NPC-voice Golden Turns) from `system` messages, even when `joinSystem` merged them.
+ * 2. Appends an unambiguous `<impersonate_guard>` at the tail of the prompt locking POV strictly onto `userName`.
+ */
+export function prepareImpersonatePrompt(
+    messages: PromptMessage[],
+    opts: ImpersonatePromptOptions,
+): PromptMessage[] {
+    const cleaned: PromptMessage[] = [];
+    for (const msg of messages) {
+        if (msg.role === 'system' && typeof msg.content === 'string') {
+            const stripped = msg.content
+                .replace(IMPERSONATE_STRIP_BLOCK_RE, '')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+            if (!stripped) continue;
+            cleaned.push(stripped === msg.content ? msg : { ...msg, content: stripped });
+        } else {
+            cleaned.push(msg);
+        }
+    }
+
+    const guard = buildImpersonateGuard(opts);
+    const last = cleaned[cleaned.length - 1];
+    if (last && last.role === 'system' && typeof last.content === 'string') {
+        cleaned[cleaned.length - 1] = {
+            ...last,
+            content: `${last.content}\n\n${guard}`,
+        };
+    } else {
+        cleaned.push({ role: 'system', content: guard });
+    }
+    return cleaned;
+}
+
 export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineDeps): void {
     const detectLangForChat = (db: Database, chatId: string, upTo?: number): ChatLang => {
         const recentTexts: string[] = [];
@@ -974,12 +1047,21 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
         buildGmContextText(db, chatId, lastSeq),
     );
 
-    // History de-slop then strided trimming in `prompt.final` (priority -50 runs after other prompt hooks)
+    // Impersonate POV guard, history de-slop, then strided trimming in `prompt.final` (priority -50 runs after other prompt hooks)
     ctx.hooks.add(
         'prompt.final',
         (messages, facts) => {
             const settings = deps.getSettings(facts.db);
             let out = messages;
+            if (facts.trigger === 'impersonate') {
+                const names = facts.chatId ? ctx.prompt.names(facts.db, facts.chatId) : null;
+                const chatLang = facts.chatId ? detectLangForChat(facts.db, facts.chatId) : 'en';
+                out = prepareImpersonatePrompt(out, {
+                    userName: names?.userName ?? '',
+                    charName: names?.charName ?? '',
+                    chatLang,
+                });
+            }
             if (settings.enableHistoryScrub) {
                 const extra =
                     facts.chatId && deps.getScrubPhrases
