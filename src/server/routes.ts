@@ -43,6 +43,7 @@ export interface RouteDeps {
     getLastRoute(chatId: string): RouteInfo | null;
     enqueueScribe(db: Database, chatId: string, opts?: { force?: boolean; targetSeq?: number }): void;
     enqueueShowrunner(db: Database, chatId: string, opts?: { force?: boolean }): void;
+    enqueueCatchup(db: Database, chatId: string): void;
     cardDigestText(db: Database, chatId: string): { text: string; at: number } | null;
     runCardDigest(db: Database, chatId: string): void;
 }
@@ -60,9 +61,10 @@ function isChatWorking(ctx: ServerContext, db: Database, chatId: string): boolea
     const jobs = ctx.jobs.list(db);
     const scribeKey = `maestro-scribe:${chatId}`;
     const showrunnerKey = `maestro-showrunner:${chatId}`;
+    const catchupKey = `maestro-catchup:${chatId}`;
     return jobs.some(
         (j) =>
-            (j.key === scribeKey || j.key === showrunnerKey) &&
+            (j.key === scribeKey || j.key === showrunnerKey || j.key === catchupKey) &&
             (j.status === 'queued' || j.status === 'running'),
     );
 }
@@ -227,6 +229,13 @@ export function registerMaestroRoutes(
     router.post('/chats/:chatId/showrunner', ctx.requireChat, (req, res) => {
         const chatId = req.params.chatId;
         deps.enqueueShowrunner(req.db, chatId, { force: true });
+        res.json({ ok: true, queued: true });
+    });
+
+    // POST /chats/:chatId/catchup — full history re-read (chunked Journal + Scribe + Showrunner)
+    router.post('/chats/:chatId/catchup', ctx.requireChat, (req, res) => {
+        const chatId = req.params.chatId;
+        deps.enqueueCatchup(req.db, chatId);
         res.json({ ok: true, queued: true });
     });
 
@@ -482,19 +491,27 @@ export function registerMaestroRoutes(
         const slot = getChatSlot(ctx, req.db, chatId);
 
         const suppressed = new Set(slot.suppressedBans ?? []);
-        const currentBans = new Set(existing?.slop_state.dynamic_bans ?? []);
+        const manual = new Set(slot.manualBans ?? []);
+        const currentBans = new Set([...(existing?.slop_state.dynamic_bans ?? []), ...manual]);
 
         if (addPhrase) {
             suppressed.delete(addPhrase);
+            manual.add(addPhrase);
             currentBans.add(addPhrase);
         }
         if (removePhrase) {
+            manual.delete(removePhrase);
             currentBans.delete(removePhrase);
             suppressed.add(removePhrase);
         }
 
+        const nextManual = Array.from(manual).slice(-40);
+
         req.db.transaction(() => {
-            setChatSlot(ctx, req.db, chatId, { suppressedBans: Array.from(suppressed) });
+            setChatSlot(ctx, req.db, chatId, {
+                suppressedBans: Array.from(suppressed),
+                manualBans: nextManual,
+            });
             if (anchor) {
                 const slopState = {
                     ...(existing?.slop_state ?? createEmptySlopState()),

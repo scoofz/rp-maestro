@@ -76,6 +76,9 @@ export const KNOWN_SLOP_PHRASES: readonly string[] = [
     'ozone and copper',
     'copper and ozone',
     'for someone who',
+    'race you to',
+    'loser has to',
+    'loser buys',
     // French clichés
     'un frisson parcourut',
     'souffle se coupa',

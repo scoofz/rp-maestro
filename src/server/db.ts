@@ -189,6 +189,9 @@ export function getChatSlot(ctx: ServerContext, db: Database, chatId: string): M
             suppressedBans: Array.isArray(raw.suppressedBans)
                 ? raw.suppressedBans.filter((s): s is string => typeof s === 'string')
                 : [],
+            manualBans: Array.isArray(raw.manualBans)
+                ? raw.manualBans.filter((s): s is string => typeof s === 'string')
+                : [],
             pendingDirective,
             tokens: raw.tokens && typeof raw.tokens === 'object' && Number.isFinite(raw.tokens.turns) ? raw.tokens : undefined,
             cardDigest:

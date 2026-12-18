@@ -27,6 +27,7 @@ export const ROUTES = {
     snapshot: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/snapshot`,
     scribeRun: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/scribe`,
     showrunnerRun: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/showrunner`,
+    catchupRun: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/catchup`,
     cardDigest: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/card-digest`,
     castReroll: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/cast/reroll`,
     castUpdate: (chatId: string, npcId: string) =>

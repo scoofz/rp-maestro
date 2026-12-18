@@ -32,6 +32,8 @@ const EN = {
     'header.scribeTitle': 'Re-run Scribe on the latest turn',
     'header.showrunnerBtn': 'Showrunner',
     'header.showrunnerTitle': 'Run a Showrunner pass now',
+    'header.catchupBtn': 'Full Re-read',
+    'header.catchupTitle': 'Re-read the full chat history to rebuild the Journal, Scene, Cast, and Fronts',
 
     // Pending directive banner
     'directive.label': 'Next-turn directive',
@@ -57,6 +59,8 @@ const EN = {
     'toast.scribeQueuedTurn': 'Scribe re-run queued for turn #{seq}.',
     'toast.scribeErr': 'Could not run Scribe: {error}',
     'toast.showrunnerQueued': 'Showrunner queued.',
+    'toast.catchupQueued': 'Full chat re-read queued (Journal → Scribe → Showrunner).',
+    'toast.slopFlagged': 'Flagged "{phrase}" as slop.',
     'toast.cardQueued': 'Card analysis queued.',
     'toast.sceneSaved': 'Scene saved.',
     'toast.npcSaved': 'NPC card saved.',
@@ -81,6 +85,7 @@ const EN = {
     // Mutation labels
     'mut.scribe': 'Scribe',
     'mut.showrunner': 'Showrunner',
+    'mut.catchup': 'Full re-read',
     'mut.cardDigest': 'Card analysis',
     'mut.localMode': 'Local mode',
     'mut.reroll': 'Casting Oracle re-roll',
@@ -229,6 +234,8 @@ const EN = {
     'slop.banAddBtn': 'Add',
     'slop.suppressedLabel': 'Manually lifted:',
     'slop.banRestoreTitle': 'Re-enable this soft-ban',
+    'slop.flagSelectionBtn': 'Flag as slop',
+    'slop.flagSelectionTitle': 'Flag "{phrase}" as slop for this chat',
 
     // Culture labels
     'culture.en_modern': 'English (Modern)',
@@ -373,6 +380,8 @@ const FR: Record<I18nKey, string> = {
     'header.scribeTitle': 'Relancer le Scribe sur le dernier tour',
     'header.showrunnerBtn': 'Showrunner',
     'header.showrunnerTitle': 'Déclencher une passe Showrunner maintenant',
+    'header.catchupBtn': 'Relire tout',
+    'header.catchupTitle': 'Relire tout l’historique du chat pour reconstruire le Journal, la Scène, le Cast et les Fronts',
 
     // Pending directive banner
     'directive.label': 'Directive prochain tour',
@@ -398,6 +407,8 @@ const FR: Record<I18nKey, string> = {
     'toast.scribeQueuedTurn': 'Scribe relancé pour le tour #{seq}.',
     'toast.scribeErr': 'Impossible de relancer le Scribe : {error}',
     'toast.showrunnerQueued': 'Showrunner lancé.',
+    'toast.catchupQueued': 'Relecture complète lancée (Journal → Scribe → Showrunner).',
+    'toast.slopFlagged': '« {phrase} » signalé comme slop.',
     'toast.cardQueued': 'Analyse de la fiche lancée.',
     'toast.sceneSaved': 'Scène enregistrée.',
     'toast.npcSaved': 'Fiche PNJ enregistrée.',
@@ -422,6 +433,7 @@ const FR: Record<I18nKey, string> = {
     // Mutation labels
     'mut.scribe': 'Scribe',
     'mut.showrunner': 'Showrunner',
+    'mut.catchup': 'Relecture complète',
     'mut.cardDigest': 'Analyse de la fiche',
     'mut.localMode': 'Mode local',
     'mut.reroll': 'Re-roll Casting Oracle',
@@ -570,6 +582,8 @@ const FR: Record<I18nKey, string> = {
     'slop.banAddBtn': 'Ajouter',
     'slop.suppressedLabel': 'Levés manuellement :',
     'slop.banRestoreTitle': 'Réactiver ce soft-ban',
+    'slop.flagSelectionBtn': 'Signaler comme slop',
+    'slop.flagSelectionTitle': 'Signaler « {phrase} » comme slop pour ce chat',
 
     // Culture labels
     'culture.en_modern': 'Anglais contemporain',

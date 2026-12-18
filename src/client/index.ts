@@ -7,6 +7,7 @@ import type { ClientRuntime } from './actions.ts';
 import { registerGmWindow } from './gm-window.ts';
 import type { GmWindowHandle } from './gm-window.ts';
 import { registerSettings } from './settings.ts';
+import { registerSlopSelection } from './slop-selection.ts';
 
 function goldenKey(seq: number, digest: string): string {
     return `${seq}:${digest}`;
@@ -111,6 +112,7 @@ const extension: ClientExtension = {
             ctx.messages.repaint();
         });
         cleanupFns.push(...registerActions(ctx, runtime));
+        cleanupFns.push(registerSlopSelection(ctx, runtime));
         gmWindow = registerGmWindow(ctx, runtime);
         cleanupFns.push(() => {
             gmWindow?.dispose();

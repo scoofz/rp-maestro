@@ -54,6 +54,7 @@ export interface MaestroChatSlot {
     localMode?: boolean;
     culturePool?: CulturePoolId;
     suppressedBans?: string[];
+    manualBans?: string[];
     pendingDirective?: PendingDirective | null;
     tokens?: TokenTally;
     cardDigest?: CardDigest;

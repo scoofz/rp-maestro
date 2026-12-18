@@ -24,6 +24,7 @@ import { callLocalWithMacFallback, LinuxBenchedError, localModel, MAC_EXTRA_BODY
 export interface ScribeDeps {
     getSettings(db: Database): MaestroSettings;
     stateAsOf(db: Database, chatId: string, upToSeq?: number): SnapshotRow | null;
+    frontsAsOf?(db: Database, chatId: string, upToSeq?: number): { seq: number } | null;
     hasSnapshotAt(db: Database, chatId: string, seq: number, digest: string): boolean;
     upsertSnapshot(db: Database, row: SnapshotRow): void;
     insertBeats(db: Database, rows: Array<Omit<BeatRow, 'id'>>): void;
@@ -1425,6 +1426,19 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
             !sameStringSet(prevScene.physical_scars, nextPhysicalScars) ||
             !sameStringSet(prevEntities.inventory, nextInventory);
 
+        let turnsSinceShowrunner = prevScene.turns_since_showrunner + 1;
+        if (deps.frontsAsOf) {
+            const lastFronts = deps.frontsAsOf(db, chatId, anchor.seq);
+            const sinceSeq = lastFronts ? lastFronts.seq : -1;
+            let count = 0;
+            for (const r of allRows) {
+                if (r.seq <= sinceSeq) continue;
+                if (r.seq > anchor.seq) break;
+                if (isCompletedAssistantRow(ctx, r)) count++;
+            }
+            turnsSinceShowrunner = count;
+        }
+
         const nextScene: SceneState = {
             location: nextLocation,
             time: parsed.scene.time || prevScene.time,
@@ -1433,7 +1447,7 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
             physical_scars: nextPhysicalScars,
             turns_in_scene: parsed.scene_boundary ? 1 : prevScene.turns_in_scene + 1,
             turns_since_delta: effectiveStateChanged ? 0 : prevScene.turns_since_delta + 1,
-            turns_since_showrunner: prevScene.turns_since_showrunner + 1,
+            turns_since_showrunner: turnsSinceShowrunner,
         };
 
         const nextEntities: EntityState = {

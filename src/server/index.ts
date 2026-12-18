@@ -32,6 +32,7 @@ import { createCardDigestEngine, registerCardDigestBlock } from './card-digest.t
 import { registerMaestroRoutes } from './routes.ts';
 import { createScribeEngine } from './scribe.ts';
 import { createShowrunnerEngine } from './showrunner.ts';
+import { createCatchupEngine } from './catchup.ts';
 import { selectScrubbableBans } from './history-scrub.ts';
 import { analyzeSlopAndCadence } from './slop-auditor.ts';
 import { listLearnedPhrases, recordGenerated, relearnChat } from './swipe-learning.ts';
@@ -76,6 +77,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         stateAsOf: (db, chatId, upToSeq) => stateAsOf(ctx, db, chatId, upToSeq),
         frontsAsOf: (db, chatId, upToSeq) => frontsAsOf(ctx, db, chatId, upToSeq),
         upsertFronts,
+        upsertSnapshot,
         listActiveBeats: (db, chatId, upToSeq) => listActiveBeats(ctx, db, chatId, upToSeq),
         insertBeats,
         listCast: (db, chatId) => listLiveCast(ctx, db, chatId),
@@ -87,6 +89,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
     const scribeEngine = createScribeEngine(ctx, {
         getSettings: readSettings,
         stateAsOf: (db, chatId, upToSeq) => stateAsOf(ctx, db, chatId, upToSeq),
+        frontsAsOf: (db, chatId, upToSeq) => frontsAsOf(ctx, db, chatId, upToSeq),
         hasSnapshotAt,
         upsertSnapshot,
         insertBeats,
@@ -130,6 +133,25 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         },
     });
 
+    // 3b. Full History Catch-up Engine (chunked Journal summaries + Scribe + Showrunner)
+    const catchupEngine = createCatchupEngine(ctx, {
+        getSettings: readSettings,
+        insertBeats,
+        listSceneSummaries: (db, chatId, upToSeq) => listSceneSummaries(ctx, db, chatId, upToSeq),
+        autoEnrollSceneActors: (db, chatId, presentActors, anchorMsgId, digest, lang) =>
+            autoEnrollSceneActors(
+                ctx,
+                db,
+                chatId,
+                presentActors,
+                anchorMsgId,
+                digest,
+                lang ?? detectLang(db, chatId),
+            ),
+        runScribeForAnchor: (db, chatId, opts) => scribeEngine.runScribeForAnchor(db, chatId, opts),
+        runShowrunner: (db, chatId, opts) => showrunnerEngine.runShowrunner(db, chatId, opts),
+    });
+
     registerTokenTally(ctx, (chatId) => adapterHandle.getLastRoute(chatId));
     registerCardDigestBlock(ctx, cardDigest);
 
@@ -156,6 +178,8 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         getChatCultureExplicit: (db, chatId) => getChatSlot(ctx, db, chatId).culturePool ?? null,
         getScrubPhrases: (db, chatId) => {
             const snap = stateAsOf(ctx, db, chatId);
+            const slot = getChatSlot(ctx, db, chatId);
+            const manual = slot.manualBans ?? [];
             let recent: string[] = [];
             if (snap && readSettings(db).enableSlopAuditor) {
                 const names = ctx.prompt.names(db, chatId);
@@ -167,12 +191,12 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
                 ];
                 recent = selectScrubbableBans(
                     snap.slop_state.dynamic_bans ?? [],
-                    getChatSlot(ctx, db, chatId).suppressedBans ?? [],
+                    slot.suppressedBans ?? [],
                     actorNames,
                     snap.scene.location ?? '',
                 );
             }
-            return { learned: learnedFor(db, chatId), recent };
+            return { learned: [...learnedFor(db, chatId), ...manual], recent };
         },
     });
 
@@ -252,6 +276,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         getLearnedPhrases: learnedFor,
         enqueueScribe: (db, chatId, opts) => scribeEngine.enqueueScribe(db, chatId, opts),
         enqueueShowrunner: (db, chatId, opts) => showrunnerEngine.enqueueShowrunner(db, chatId, opts),
+        enqueueCatchup: (db, chatId) => catchupEngine.enqueueCatchup(db, chatId),
         cardDigestText: (db, chatId) => {
             const d = cardDigest.get(db, chatId);
             return d ? { text: cardDigest.text(db, chatId), at: d.at } : null;

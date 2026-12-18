@@ -819,55 +819,117 @@ export interface ImpersonatePromptOptions {
     userName: string;
     charName: string;
     chatLang: ChatLang;
+    /** Real in-scene NPC names (e.g. "Clara" on a card titled "ANOTHER CUP OF TEA"). */
+    otherActors?: string[];
+    /** Optional user direction extracted from Sigma's impersonate prompt or provided directly. */
+    userDirection?: string;
+    /** Hint whether recent player turns use first-person ("I"/"je"). */
+    preferFirstPerson?: boolean;
 }
 
 const IMPERSONATE_STRIP_BLOCK_RE = /<(?:gm_context|style_anchors)>[\s\S]*?<\/(?:gm_context|style_anchors)>/g;
+const SIGMA_DIRECTION_RE = /^Follow this direction for what to write, without quoting it back:\s*([\s\S]+)$/im;
+
+function detectUserFirstPerson(messages: PromptMessage[], chatLang: ChatLang): boolean {
+    const recentUser = messages
+        .filter((m) => m.role === 'user' && typeof m.content === 'string')
+        .slice(-5);
+    if (recentUser.length === 0) return false;
+    const sample = recentUser.map((m) => String(m.content)).join('\n');
+    if (chatLang === 'fr') {
+        return /\b(?:je|j'|moi|mon|ma|mes)\b/i.test(sample);
+    }
+    return /\b(?:I|I'm|I've|I'd|I'll|my|me)\b/.test(sample);
+}
+
+function uniqueForbiddenActors(userName: string, charName: string, otherActors?: string[]): string[] {
+    const userFold = foldText(userName).trim();
+    const seen = new Set<string>();
+    const result: string[] = [];
+    const add = (raw: string | undefined) => {
+        const clean = String(raw || '').trim();
+        if (!clean) return;
+        const f = foldText(clean).trim();
+        if (!f || (userFold && f === userFold) || seen.has(f)) return;
+        seen.add(f);
+        result.push(clean);
+    };
+    for (const actor of otherActors ?? []) add(actor);
+    add(charName);
+    return result;
+}
 
 export function buildImpersonateGuard(opts: ImpersonatePromptOptions): string {
     const isFr = opts.chatLang === 'fr';
     const userLabel = opts.userName.trim() || (isFr ? 'le joueur' : 'the user');
-    const charLabel = opts.charName.trim() || (isFr ? 'le personnage' : 'the character');
+    const forbidden = uniqueForbiddenActors(opts.userName, opts.charName, opts.otherActors);
+    const forbiddenLabel = forbidden.length
+        ? forbidden.join(', ')
+        : (isFr ? 'le personnage' : 'the character');
+    const primaryTarget = forbidden[0] || (isFr ? 'le personnage' : 'the character');
+    const direction = opts.userDirection?.trim() || '';
 
     if (isFr) {
-        return [
+        const lines = [
+            `[OOC — Tour du joueur pour ${userLabel}]`,
             '<impersonate_guard>',
-            `VERROU POV — ÉCRIS STRICTEMENT EN TANT QUE ${userLabel} (LE JOUEUR), PAS EN TANT QUE ${charLabel}.`,
-            `- Ignore pour ce tour uniquement les consignes précédentes demandant d'incarner ${charLabel} : tu rédiges le prochain message de ${userLabel} en réponse à ${charLabel}.`,
+            `VERROU POV — ÉCRIS STRICTEMENT EN TANT QUE ${userLabel} (LE JOUEUR), JAMAIS EN TANT QUE ${forbiddenLabel}.`,
+            `- Ignore pour ce tour uniquement les consignes précédentes demandant d'incarner ${forbiddenLabel} : tu rédiges UNIQUEMENT le prochain message de ${userLabel} en réponse à ${primaryTarget}.`,
             `- Décris UNIQUEMENT les paroles, actions et pensées de ${userLabel}.`,
-            `- N'écris JAMAIS les dialogues, réactions, gestes ou pensées de ${charLabel} ni d'aucun autre PNJ — arrête-toi dès que ${userLabel} a fini d'agir ou de parler.`,
-            `- Reprends la personne narrative (1re/3e personne) et la longueur habituellement concise des précédents messages de ${userLabel}.`,
-            '</impersonate_guard>',
-        ].join('\n');
+            `- N'écris JAMAIS les dialogues, réactions, gestes ou pensées de ${forbiddenLabel} ni d'aucun autre PNJ — arrête-toi dès que ${userLabel} a fini d'agir ou de parler.`,
+            opts.preferFirstPerson
+                ? `- Écris à la première personne (« je ») et garde la longueur habituellement concise des précédents messages de ${userLabel}.`
+                : `- Reprends la personne narrative et la longueur habituellement concise des précédents messages de ${userLabel}.`,
+        ];
+        if (direction) {
+            lines.push(`- DIRECTIVE DU JOUEUR (OBLIGATOIRE, sans la reciter) : ${direction}`);
+        }
+        lines.push('</impersonate_guard>');
+        return lines.join('\n');
     }
 
-    return [
+    const lines = [
+        `[OOC — Player Turn for ${userLabel}]`,
         '<impersonate_guard>',
-        `POV OVERRIDE — WRITE STRICTLY AS ${userLabel} (THE PLAYER), NOT AS ${charLabel}.`,
-        `- Ignore earlier GM/character-role instructions to play ${charLabel} for this turn only: you are drafting ${userLabel}'s next message in reply to ${charLabel}.`,
+        `POV OVERRIDE — WRITE STRICTLY AS ${userLabel} (THE PLAYER), NEVER AS ${forbiddenLabel}.`,
+        `- Ignore earlier GM/character-role instructions to play ${forbiddenLabel} for this turn only: you are drafting ONLY ${userLabel}'s next message in reply to ${primaryTarget}.`,
         `- Describe ONLY ${userLabel}'s own words, actions, and internal thoughts.`,
-        `- NEVER write dialogue, reactions, movements, or thoughts for ${charLabel} or any other NPC — stop as soon as ${userLabel} finishes acting or speaking.`,
-        `- Match the narrative person (first/third person) and typical concise length of ${userLabel}'s previous messages.`,
-        '</impersonate_guard>',
-    ].join('\n');
+        `- NEVER write dialogue, reactions, movements, or thoughts for ${forbiddenLabel} or any other NPC — stop as soon as ${userLabel} finishes acting or speaking.`,
+        opts.preferFirstPerson
+            ? `- Write in first person ("I" / "my") and match the typical concise length of ${userLabel}'s previous messages.`
+            : `- Match the narrative person (first/third person) and typical concise length of ${userLabel}'s previous messages.`,
+    ];
+    if (direction) {
+        lines.push(`- USER DIRECTION (MANDATORY — follow this without quoting it back): ${direction}`);
+    }
+    lines.push('</impersonate_guard>');
+    return lines.join('\n');
 }
 
 /**
  * Shapes the assembled prompt for Project Sigma's "Write my next message for me" (`impersonate`) trigger:
  * 1. Strips `<gm_context>` (which instructs "never act/decide for the user" and leaks NPC agendas/hidden motives)
  *    and `<style_anchors>` (NPC-voice Golden Turns) from `system` messages, even when `joinSystem` merged them.
- * 2. Appends an unambiguous `<impersonate_guard>` at the tail of the prompt locking POV strictly onto `userName`.
+ * 2. Extracts Sigma's user direction (`Follow this direction...`) so it isn't buried inside a late `system` block.
+ * 3. Appends an unambiguous `<impersonate_guard>` as a final `role: 'user'` OOC turn naming all present NPCs
+ *    (not just the card title) and placing the user's own direction last for maximum model obedience (GLM-4.7, etc.).
  */
 export function prepareImpersonatePrompt(
     messages: PromptMessage[],
     opts: ImpersonatePromptOptions,
 ): PromptMessage[] {
+    let extractedDirection = opts.userDirection?.trim() || '';
     const cleaned: PromptMessage[] = [];
+
     for (const msg of messages) {
         if (msg.role === 'system' && typeof msg.content === 'string') {
-            const stripped = msg.content
-                .replace(IMPERSONATE_STRIP_BLOCK_RE, '')
-                .replace(/\n{3,}/g, '\n\n')
-                .trim();
+            let text = msg.content.replace(IMPERSONATE_STRIP_BLOCK_RE, '');
+            const dirMatch = text.match(SIGMA_DIRECTION_RE);
+            if (dirMatch) {
+                if (!extractedDirection) extractedDirection = dirMatch[1].trim();
+                text = text.replace(SIGMA_DIRECTION_RE, '');
+            }
+            const stripped = text.replace(/\n{3,}/g, '\n\n').trim();
             if (!stripped) continue;
             cleaned.push(stripped === msg.content ? msg : { ...msg, content: stripped });
         } else {
@@ -875,17 +937,68 @@ export function prepareImpersonatePrompt(
         }
     }
 
-    const guard = buildImpersonateGuard(opts);
-    const last = cleaned[cleaned.length - 1];
-    if (last && last.role === 'system' && typeof last.content === 'string') {
-        cleaned[cleaned.length - 1] = {
-            ...last,
-            content: `${last.content}\n\n${guard}`,
-        };
-    } else {
-        cleaned.push({ role: 'system', content: guard });
-    }
+    const preferFirstPerson =
+        opts.preferFirstPerson !== undefined
+            ? opts.preferFirstPerson
+            : detectUserFirstPerson(cleaned, opts.chatLang);
+
+    const guard = buildImpersonateGuard({
+        ...opts,
+        userDirection: extractedDirection,
+        preferFirstPerson,
+    });
+
+    cleaned.push({ role: 'user', content: guard });
     return cleaned;
+}
+
+/**
+ * When the user hits Send with an empty composer box (`trigger === 'normal'` right after an `assistant` reply),
+ * LLMs often try to fill the missing player turn by speaking/acting for `userName`.
+ * Adds a crisp 1-line guard keeping the consecutive bubble strictly on the character/NPCs.
+ */
+export function applyConsecutiveBeatGuard(
+    messages: PromptMessage[],
+    opts: { userName: string; charName: string; chatLang: ChatLang; otherActors?: string[] },
+): PromptMessage[] {
+    let lastTurnRole: string | null = null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const r = messages[i].role;
+        if (r === 'user' || r === 'assistant') {
+            lastTurnRole = r;
+            break;
+        }
+    }
+    if (lastTurnRole !== 'assistant') return messages;
+
+    const isFr = opts.chatLang === 'fr';
+    const userLabel = opts.userName.trim() || (isFr ? 'le joueur' : 'the user');
+    const actors = uniqueForbiddenActors(opts.userName, opts.charName, opts.otherActors);
+    const charList = actors.length ? actors.join(', ') : (isFr ? 'le personnage' : 'the character');
+
+    const note = isFr
+        ? `Tour consécutif du personnage : ${userLabel} reste silencieux et laisse la scène avancer. Écris UNIQUEMENT la suite du côté de ${charList} / des PNJ (geste, pensée, ambiance) — n'écris JAMAIS de paroles, d'actions, de pensées ni de décisions pour ${userLabel}.`
+        : `Consecutive character beat: ${userLabel} stays silent and lets the scene continue. Write ONLY ${charList} / NPCs continuing the moment (a follow-up thought, gesture, or ambient shift) — NEVER write dialogue, actions, thoughts, or decisions for ${userLabel}.`;
+
+    const out = messages.slice();
+    // Prefer inserting inside the trailing <gm_context> block if present
+    for (let i = out.length - 1; i >= 0; i--) {
+        const m = out[i];
+        if (m.role === 'system' && typeof m.content === 'string' && m.content.includes('</gm_context>')) {
+            out[i] = {
+                ...m,
+                content: m.content.replace('</gm_context>', `\n${note}\n</gm_context>`),
+            };
+            return out;
+        }
+    }
+    const last = out[out.length - 1];
+    if (last && last.role === 'system' && typeof last.content === 'string') {
+        out[out.length - 1] = { ...last, content: `${last.content}\n\n${note}` };
+    } else {
+        out.push({ role: 'system', content: note });
+    }
+    return out;
 }
 
 export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineDeps): void {
@@ -969,6 +1082,19 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
             : (chatSlot?.pendingDirective ?? null);
         const pendingDirective = pendingDirectiveObj?.text?.trim() || null;
         const suppressedBans = Array.isArray(chatSlot?.suppressedBans) ? chatSlot.suppressedBans : [];
+        const manualBans = Array.isArray(chatSlot?.manualBans) ? chatSlot.manualBans : [];
+        const effectiveSnapshot =
+            snapshot && manualBans.length > 0
+                ? {
+                      ...snapshot,
+                      slop_state: {
+                          ...snapshot.slop_state,
+                          dynamic_bans: Array.from(
+                              new Set([...manualBans, ...(snapshot.slop_state.dynamic_bans ?? [])]),
+                          ),
+                      },
+                  }
+                : snapshot;
 
         const latestUserMessage = deps.getLatestUserMessage(db, chatId, upTo);
         const query = buildRetrievalQuery(latestUserMessage, snapshot);
@@ -995,7 +1121,7 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
 
         return renderGmContext({
             settings,
-            snapshot,
+            snapshot: effectiveSnapshot,
             fronts,
             cast,
             bench,
@@ -1056,10 +1182,24 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
             if (facts.trigger === 'impersonate') {
                 const names = facts.chatId ? ctx.prompt.names(facts.db, facts.chatId) : null;
                 const chatLang = facts.chatId ? detectLangForChat(facts.db, facts.chatId) : 'en';
+                const snap = facts.chatId ? deps.stateAsOf(facts.db, facts.chatId) : null;
+                const otherActors = snap?.scene.present_actors ?? [];
                 out = prepareImpersonatePrompt(out, {
                     userName: names?.userName ?? '',
                     charName: names?.charName ?? '',
                     chatLang,
+                    otherActors,
+                });
+            } else if (facts.trigger === 'normal') {
+                const names = facts.chatId ? ctx.prompt.names(facts.db, facts.chatId) : null;
+                const chatLang = facts.chatId ? detectLangForChat(facts.db, facts.chatId) : 'en';
+                const snap = facts.chatId ? deps.stateAsOf(facts.db, facts.chatId) : null;
+                const otherActors = snap?.scene.present_actors ?? [];
+                out = applyConsecutiveBeatGuard(out, {
+                    userName: names?.userName ?? '',
+                    charName: names?.charName ?? '',
+                    chatLang,
+                    otherActors,
                 });
             }
             if (settings.enableHistoryScrub) {

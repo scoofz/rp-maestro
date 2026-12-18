@@ -74,15 +74,23 @@ describe('token tally on a real Sigma host', async () => {
         assert.ok(t.lastPrompt > 0 && t.prompt === t.lastPrompt);
 
         // Impersonate followed by a local-mode turn must NOT bill the local turn to cloud tokens,
-        // AND the real wire prompt sent on impersonate must strip <gm_context> and inject <impersonate_guard>
-        const imp = await api(`/chats/${encodeURIComponent(chatId)}/generate`, 'POST', { mode: 'impersonate', profileId: profile.body.id });
+        // AND the real wire prompt sent on impersonate must strip <gm_context> and end with a role:'user' <impersonate_guard>
+        const imp = await api(`/chats/${encodeURIComponent(chatId)}/generate`, 'POST', {
+            mode: 'impersonate',
+            guidance: 'Propose de préparer du thé',
+            profileId: profile.body.id,
+        });
         assert.equal(imp.status, 200);
         const impBody = capturedBodies[capturedBodies.length - 1];
-        const impJoined = (impBody?.messages || []).map((m) => m.content).join('\n\n');
+        const impMsgs = impBody?.messages || [];
+        const impJoined = impMsgs.map((m) => m.content).join('\n\n');
         assert.equal(impJoined.includes('<gm_context>'), false, 'Real impersonate wire prompt must strip <gm_context>');
         assert.equal(impJoined.includes('<style_anchors>'), false, 'Real impersonate wire prompt must strip <style_anchors>');
-        assert.ok(impJoined.includes('<impersonate_guard>'), 'Real impersonate wire prompt must include <impersonate_guard>');
-        assert.ok(impJoined.includes('Claire'), 'Impersonate guard must name the character');
+        const lastImpMsg = impMsgs[impMsgs.length - 1];
+        assert.equal(lastImpMsg?.role, 'user', 'Impersonate guard must be the final role:user turn');
+        assert.ok(lastImpMsg?.content.includes('<impersonate_guard>'), 'Real impersonate wire prompt must include <impersonate_guard>');
+        assert.ok(lastImpMsg?.content.includes('Claire'), 'Impersonate guard must name the character');
+        assert.ok(lastImpMsg?.content.includes('Propose de préparer du thé'), 'Impersonate guard must elevate the user direction');
 
         await sigma.session.ext('rp-maestro')(`/chats/${encodeURIComponent(chatId)}/local-mode`, 'POST', { localMode: true });
         await api(`/chats/${encodeURIComponent(chatId)}/generate`, 'POST', { mode: 'append', profileId: profile.body.id });

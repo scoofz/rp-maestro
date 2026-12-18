@@ -23,6 +23,7 @@ export interface ShowrunnerDeps {
     stateAsOf(db: Database, chatId: string, upToSeq?: number): SnapshotRow | null;
     frontsAsOf(db: Database, chatId: string, upToSeq?: number): FrontsRow | null;
     upsertFronts(db: Database, row: FrontsRow): void;
+    upsertSnapshot?(db: Database, row: SnapshotRow): void;
     listActiveBeats(db: Database, chatId: string, upToSeq?: number): BeatRow[];
     insertBeats(db: Database, rows: Array<Omit<BeatRow, 'id'>>): void;
     listCast(db: Database, chatId: string): CastNpcRow[];
@@ -46,6 +47,11 @@ export interface ShowrunnerEngine {
         turnsSinceDelta: number,
     ): boolean;
     enqueueShowrunner(db: Database, chatId: string, opts?: { force?: boolean }): void;
+    runShowrunner(
+        db: Database,
+        chatId: string,
+        opts?: { force?: boolean; signal?: AbortSignal; onProgress?: (note: string) => void },
+    ): Promise<boolean>;
 }
 
 interface StoredMessageRow {
@@ -1467,6 +1473,16 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
             if (parsed.npc_updates.length > 0) {
                 deps.updateCastPsychology(db, chatId, parsed.npc_updates, anchor.id, digest);
             }
+            if (deps.upsertSnapshot && snapshot && snapshot.seq === anchor.seq && snapshot.scene.turns_since_showrunner !== 0) {
+                deps.upsertSnapshot(db, {
+                    ...snapshot,
+                    scene: {
+                        ...snapshot.scene,
+                        turns_since_showrunner: 0,
+                    },
+                    updated_at: now,
+                });
+            }
             ctx.report(db, {
                 entity: 'chat',
                 op: 'updated',
@@ -1504,5 +1520,6 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
     return {
         shouldTriggerShowrunner,
         enqueueShowrunner,
+        runShowrunner,
     };
 }

@@ -176,6 +176,9 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
                 <button type="button" class="cl-cwin-btn-text rpm-mini-btn" data-rpm-action="showrunner" ${isWorking ? 'disabled' : ''} title="${esc(tr('header.showrunnerTitle'))}">
                     <i class="fa-solid fa-clapperboard" aria-hidden="true"></i> ${esc(tr('header.showrunnerBtn'))}
                 </button>
+                <button type="button" class="cl-cwin-btn-text rpm-mini-btn" data-rpm-action="catchup" ${isWorking ? 'disabled' : ''} title="${esc(tr('header.catchupTitle'))}">
+                    <i class="fa-solid fa-book-open-reader" aria-hidden="true"></i> ${esc(tr('header.catchupBtn'))}
+                </button>
             </div>
         `;
 
@@ -894,6 +897,14 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
                             });
                         },
                         { toast: tr('toast.showrunnerQueued') },
+                    );
+                } else if (action === 'catchup') {
+                    void runMutation(
+                        'mut.catchup',
+                        async () => {
+                            await ctx.server.call(ROUTES.catchupRun(chatId), 'POST', {});
+                        },
+                        { toast: tr('toast.catchupQueued') },
                     );
                 } else if (action === 'card-digest') {
                     void runMutation(

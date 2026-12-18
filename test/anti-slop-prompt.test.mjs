@@ -22,7 +22,9 @@ const {
     selectCloudRestMotifs,
     prepareImpersonatePrompt,
     buildImpersonateGuard,
+    applyConsecutiveBeatGuard,
 } = await loadTs('src/server/prompt.ts');
+const { cleanSelectedSlopPhrase } = await loadTs('src/client/slop-selection.ts');
 const { parseScribeJson, callDirectLinuxScribe, clearScribeEndpointTierCache, mergeScars } = await loadTs('src/server/scribe.ts');
 const {
     parseShowrunnerJson,
@@ -1475,31 +1477,33 @@ describe('v1.1 Upgrades: Cloud Anti-Slop, Versioned Psychology, Directives, Mome
 });
 
 describe('Impersonate POV guard (`prepareImpersonatePrompt`)', () => {
-    it('strips <gm_context> and <style_anchors> even when joinSystem merged them, keeps <story_archive> & impersonateInstruction, and appends EN guard', () => {
+    it('strips <gm_context> and <style_anchors>, elevates user direction into trailing role:user OOC guard naming real scene NPCs', () => {
         const messages = [
             {
                 role: 'system',
                 content: [
-                    'You play Nova in an ongoing story with Tom.',
-                    '<style_anchors>\nReference excerpts:\n- [Turn #1] "Nova smiled."\n</style_anchors>',
-                    '<story_archive>\nChronicle of completed scenes:\n- [Turn #2] They left the medical bay.\n</story_archive>',
+                    'You play ANOTHER CUP OF TEA in an ongoing story with Tom.',
+                    '<style_anchors>\nReference excerpts:\n- [Turn #1] "Clara smiled."\n</style_anchors>',
+                    '<story_archive>\nChronicle of completed scenes:\n- [Turn #2] They shared tea in the dorm kitchen.\n</story_archive>',
                 ].join('\n\n'),
             },
-            { role: 'user', content: 'I check the lock on the door.' },
-            { role: 'assistant', content: 'Nova watches from the window, arms crossed.' },
+            { role: 'user', content: '"I\'m glad you invited me," *I smile*' },
+            { role: 'assistant', content: '*Clara looks down at her mug.*\n\n**Clara:** "It\'s getting late."' },
             {
                 role: 'system',
                 content: [
                     '<gm_context>\nPassive GM reference only — never chain questions or act/decide for the user.\nSecret motive: hide the key.\n</gm_context>',
-                    "It is Tom's turn. Give ONLY their next message, in their own voice, as their reply to Nova.",
+                    "It is Tom's turn. Give ONLY their next message, in their own voice, as their reply to ANOTHER CUP OF TEA.",
+                    'Follow this direction for what to write, without quoting it back: Suggest watching a movie on the couch together',
                 ].join('\n\n'),
             },
         ];
 
         const out = prepareImpersonatePrompt(messages, {
             userName: 'Tom',
-            charName: 'Nova',
+            charName: 'ANOTHER CUP OF TEA',
             chatLang: 'en',
+            otherActors: ['Tom', 'Clara'],
         });
 
         const joined = out.map((m) => m.content).join('\n---\n');
@@ -1509,14 +1513,20 @@ describe('Impersonate POV guard (`prepareImpersonatePrompt`)', () => {
         assert.equal(joined.includes('<style_anchors>'), false);
         assert.ok(joined.includes('<story_archive>'), 'Archive chronicle should be preserved');
         assert.ok(joined.includes("It is Tom's turn."), 'Sigma impersonateInstruction should be preserved');
-        assert.ok(joined.includes('<impersonate_guard>'));
-        assert.ok(joined.includes('WRITE STRICTLY AS Tom (THE PLAYER), NOT AS Nova'));
-        // Should merge guard into the trailing system message rather than creating adjacent system messages
-        assert.equal(out[out.length - 1].role, 'system');
-        assert.equal(out[out.length - 2].role, 'assistant');
+
+        // Final message must be role:'user' OOC turn with real NPC name "Clara", first-person cue, and elevated user direction
+        const last = out[out.length - 1];
+        assert.equal(last.role, 'user');
+        assert.ok(last.content.includes('[OOC — Player Turn for Tom]'));
+        assert.ok(last.content.includes('WRITE STRICTLY AS Tom (THE PLAYER), NEVER AS Clara, ANOTHER CUP OF TEA'));
+        assert.ok(last.content.includes('Write in first person ("I" / "my")'));
+        assert.ok(last.content.includes('USER DIRECTION (MANDATORY — follow this without quoting it back): Suggest watching a movie on the couch together'));
+        // Direction should not remain duplicated in the system message
+        const sysJoined = out.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
+        assert.equal(sysJoined.includes('Suggest watching a movie'), false);
     });
 
-    it('drops standalone <gm_context>/<style_anchors> system messages and appends FR guard when chatLang is fr', () => {
+    it('drops standalone <gm_context>/<style_anchors> system messages and appends FR role:user guard when chatLang is fr', () => {
         const messages = [
             { role: 'system', content: '<style_anchors>\nExtraits\n</style_anchors>' },
             { role: 'user', content: 'Je pousse la porte.' },
@@ -1530,18 +1540,55 @@ describe('Impersonate POV guard (`prepareImpersonatePrompt`)', () => {
             chatLang: 'fr',
         });
 
-        assert.equal(out.length, 3); // user, assistant, new trailing system guard
+        assert.equal(out.length, 3); // user, assistant, new trailing user OOC guard
         assert.equal(out[0].role, 'user');
         assert.equal(out[1].role, 'assistant');
-        assert.equal(out[2].role, 'system');
-        assert.ok(out[2].content.includes('VERROU POV — ÉCRIS STRICTEMENT EN TANT QUE Luc (LE JOUEUR), PAS EN TANT QUE Claire'));
+        assert.equal(out[2].role, 'user');
+        assert.ok(out[2].content.includes('VERROU POV — ÉCRIS STRICTEMENT EN TANT QUE Luc (LE JOUEUR), JAMAIS EN TANT QUE Claire'));
+        assert.ok(out[2].content.includes('Écris à la première personne (« je »)'));
         assert.equal(out[2].content.includes('<gm_context>'), false);
     });
 
     it('falls back to generic labels when userName/charName are empty', () => {
         const en = buildImpersonateGuard({ userName: '', charName: '', chatLang: 'en' });
-        assert.ok(en.includes('WRITE STRICTLY AS the user (THE PLAYER), NOT AS the character'));
+        assert.ok(en.includes('WRITE STRICTLY AS the user (THE PLAYER), NEVER AS the character'));
         const fr = buildImpersonateGuard({ userName: '', charName: '', chatLang: 'fr' });
-        assert.ok(fr.includes('ÉCRIS STRICTEMENT EN TANT QUE le joueur (LE JOUEUR), PAS EN TANT QUE le personnage'));
+        assert.ok(fr.includes('ÉCRIS STRICTEMENT EN TANT QUE le joueur (LE JOUEUR), JAMAIS EN TANT QUE le personnage'));
+    });
+
+    it('applyConsecutiveBeatGuard injects user-silence guard ONLY when last turn is assistant (empty Send)', () => {
+        const normalAfterUser = [
+            { role: 'user', content: 'Hello.' },
+            { role: 'system', content: '<gm_context>\nScene\n</gm_context>' },
+        ];
+        const unchanged = applyConsecutiveBeatGuard(normalAfterUser, {
+            userName: 'Tom',
+            charName: 'ANOTHER CUP OF TEA',
+            chatLang: 'en',
+            otherActors: ['Tom', 'Clara'],
+        });
+        assert.equal(unchanged, normalAfterUser);
+
+        const afterAssistant = [
+            { role: 'user', content: 'Hello.' },
+            { role: 'assistant', content: 'Clara smiles.' },
+            { role: 'system', content: '<gm_context>\nScene\n</gm_context>' },
+        ];
+        const guarded = applyConsecutiveBeatGuard(afterAssistant, {
+            userName: 'Tom',
+            charName: 'ANOTHER CUP OF TEA',
+            chatLang: 'en',
+            otherActors: ['Tom', 'Clara'],
+        });
+        assert.ok(guarded[2].content.includes('Consecutive character beat: Tom stays silent'));
+        assert.ok(guarded[2].content.includes('Write ONLY Clara, ANOTHER CUP OF TEA'));
+        assert.ok(guarded[2].content.includes('NEVER write dialogue, actions, thoughts, or decisions for Tom'));
+    });
+
+    it('cleanSelectedSlopPhrase trims punctuation/quotes and rejects too-short or too-long selections', () => {
+        assert.equal(cleanSelectedSlopPhrase('  "Race you to the door, loser has to pay!"  '), 'Race you to the door, loser has to pay');
+        assert.equal(cleanSelectedSlopPhrase('*her arrhythmia*'), 'her arrhythmia');
+        assert.equal(cleanSelectedSlopPhrase('hi'), '');
+        assert.equal(cleanSelectedSlopPhrase('x'.repeat(130)), '');
     });
 });
