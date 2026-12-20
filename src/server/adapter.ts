@@ -18,6 +18,7 @@ import {
 } from '../shared/constants.ts';
 import { DEFAULT_SOFT_LOGIT_BIAS_WORDS, isLikelyRefusal } from '../shared/slop-lists.ts';
 import type { MaestroRequestMeta, MaestroSettings, RouteInfo } from '../shared/types.ts';
+import { localAuthHeaders } from './local-route.ts';
 
 export interface AdapterDeps {
     getSettings(db: Database): MaestroSettings;
@@ -297,6 +298,7 @@ export async function resolveTokenBiasMap(
     biasValue: number,
     signal?: AbortSignal,
     fetchImpl: typeof fetch = fetch,
+    apiKey?: string,
 ): Promise<Record<string, number>> {
     if (!Number.isFinite(biasValue) || biasValue === 0) return {};
     const tokenizeUrl = deriveTokenizeUrl(linuxUrl);
@@ -347,9 +349,10 @@ export async function resolveTokenBiasMap(
     try {
         // Probe the first miss so an unreachable/unsupported /tokenize fails fast in 1 RTT
         const probeVariant = misses[0];
+        const authHeaders = localAuthHeaders(apiKey);
         const probeResp = await fetchImpl(tokenizeUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
             body: JSON.stringify({ content: probeVariant, add_special: false, with_pieces: false }),
             signal: controller.signal,
         });
@@ -371,7 +374,7 @@ export async function resolveTokenBiasMap(
                 rest.map(async (variant) => {
                     const resp = await fetchImpl(tokenizeUrl, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', ...authHeaders },
                         body: JSON.stringify({ content: variant, add_special: false, with_pieces: false }),
                         signal: controller.signal,
                     });
@@ -601,8 +604,9 @@ export function registerMaestroAdapter(ctx: ServerContext, deps: AdapterDeps): M
         ...(profile.api_key ? { Authorization: `Bearer ${profile.api_key}` } : {}),
     });
 
-    const linuxHeaders = (): Record<string, string> => ({
+    const linuxHeaders = (apiKey?: string): Record<string, string> => ({
         'Content-Type': 'application/json',
+        ...localAuthHeaders(apiKey),
     });
 
     const shouldFailoverError = (err: unknown, signal: AbortSignal): boolean => {
@@ -660,6 +664,8 @@ export function registerMaestroAdapter(ctx: ServerContext, deps: AdapterDeps): M
                     words,
                     meta.localSamplers.soft_logit_bias,
                     signal,
+                    fetch,
+                    meta.linuxApiKey,
                 );
             }
         }
@@ -779,6 +785,7 @@ export function registerMaestroAdapter(ctx: ServerContext, deps: AdapterDeps): M
             chatId,
             linuxUrl,
             linuxModel: String(settings.linuxModel || '').trim(),
+            linuxApiKey: String(settings.linuxApiKey || '').trim(),
             localSamplers: {
                 min_p: settings.localMinP,
                 dry_multiplier: settings.localDryMultiplier,
@@ -817,7 +824,7 @@ export function registerMaestroAdapter(ctx: ServerContext, deps: AdapterDeps): M
                 const body = await buildLinuxPayloadWithBias(profile, req, false, signal);
                 const model = String(body.model || 'local');
                 setLastRoute(chatId, { route: 'linux', reason: 'local-mode', model, timestamp: Date.now() });
-                return callOaiChat(meta.linuxUrl, linuxHeaders(), body, signal);
+                return callOaiChat(meta.linuxUrl, linuxHeaders(meta.linuxApiKey), body, signal);
             }
 
             const nanoBody = buildNanoGptBody(profile, req, false, translateParams);
@@ -835,7 +842,7 @@ export function registerMaestroAdapter(ctx: ServerContext, deps: AdapterDeps): M
                             model: String(linuxBody.model || 'local'),
                             timestamp: Date.now(),
                         });
-                        return callOaiChat(meta.linuxUrl, linuxHeaders(), linuxBody, signal);
+                        return callOaiChat(meta.linuxUrl, linuxHeaders(meta.linuxApiKey), linuxBody, signal);
                     }
                 }
                 setLastRoute(chatId, { route: 'nanogpt', reason: 'primary', model: nanoModel, timestamp: Date.now() });
@@ -849,7 +856,7 @@ export function registerMaestroAdapter(ctx: ServerContext, deps: AdapterDeps): M
                         model: String(linuxBody.model || 'local'),
                         timestamp: Date.now(),
                     });
-                    return callOaiChat(meta.linuxUrl, linuxHeaders(), linuxBody, signal);
+                    return callOaiChat(meta.linuxUrl, linuxHeaders(meta.linuxApiKey), linuxBody, signal);
                 }
                 throw err;
             }
@@ -865,7 +872,7 @@ export function registerMaestroAdapter(ctx: ServerContext, deps: AdapterDeps): M
                 const body = await buildLinuxPayloadWithBias(profile, req, true, signal);
                 const model = String(body.model || 'local');
                 setLastRoute(chatId, { route: 'linux', reason: 'local-mode', model, timestamp: Date.now() });
-                yield* callOaiStream(meta.linuxUrl, linuxHeaders(), body, signal);
+                yield* callOaiStream(meta.linuxUrl, linuxHeaders(meta.linuxApiKey), body, signal);
                 return;
             }
 
@@ -893,7 +900,7 @@ export function registerMaestroAdapter(ctx: ServerContext, deps: AdapterDeps): M
                     model: String(linuxBody.model || 'local'),
                     timestamp: Date.now(),
                 });
-                yield* callOaiStream(meta!.linuxUrl, linuxHeaders(), linuxBody, signal);
+                yield* callOaiStream(meta!.linuxUrl, linuxHeaders(meta!.linuxApiKey), linuxBody, signal);
             };
 
             try {

@@ -95,7 +95,7 @@ export function registerMaestroRoutes(
     router.get('/status', async (req, res) => {
         const s = getSettings(ctx, req.db);
         const [linux, mac] = await Promise.all([
-            s.linuxUrl ? probeLocalServer(s.linuxUrl, s.linuxModel) : null,
+            s.linuxUrl ? probeLocalServer(s.linuxUrl, s.linuxModel, 3000, s.linuxApiKey) : null,
             s.macFallbackUrl ? probeLocalServer(s.macFallbackUrl, localModel(s, true)) : null,
         ]);
         res.json({ linux, linuxPaused: s.linuxUrl ? isLinuxBenched(s.linuxUrl.trim()) : false, mac });

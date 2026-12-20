@@ -17,6 +17,7 @@ export interface MaestroSettings {
     uiLanguage: UiLanguageSetting;
     linuxUrl: string;
     linuxModel: string;
+    linuxApiKey: string;
     macFallbackUrl: string;
     /** Model name on the Mac fallback (Ollama needs one); blank = linuxModel. */
     macFallbackModel: string;
@@ -328,6 +329,7 @@ export interface MaestroRequestMeta {
     chatId: string;
     linuxUrl: string;
     linuxModel: string;
+    linuxApiKey: string;
     localSamplers: LocalSamplerConfig;
     dynamicBans: string[];
     staticBans: string[];

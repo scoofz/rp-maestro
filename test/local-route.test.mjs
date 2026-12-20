@@ -153,4 +153,36 @@ describe('Mac model routing', () => {
         assert.equal(localModel({ linuxModel: 'qwen4', macFallbackModel: 'qwen3.5:4b' }, false), 'qwen4');
         assert.equal(MAC_EXTRA_BODY.extraBody.reasoning_effort, 'none');
     });
+
+    it('localAuthHeaders and probeLocalServer forward optional Bearer API key', async () => {
+        const http = await import('node:http');
+        const { localAuthHeaders, probeLocalServer } = await loadTs('src/server/local-route.ts');
+
+        assert.deepEqual(localAuthHeaders(''), {});
+        assert.deepEqual(localAuthHeaders('  '), {});
+        assert.deepEqual(localAuthHeaders('sk-strata-123'), { Authorization: 'Bearer sk-strata-123' });
+
+        const srv = http.createServer((req, res) => {
+            if (req.headers.authorization !== 'Bearer sk-strata-123') {
+                res.writeHead(401, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ error: { message: 'missing or wrong API key' } }));
+                return;
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ data: [{ id: 'qwen4-35b' }] }));
+        });
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        try {
+            const base = `http://127.0.0.1:${srv.address().port}/v1`;
+            const unauth = await probeLocalServer(base, '', 2000, '');
+            assert.equal(unauth.ok, false);
+            assert.equal(unauth.detail, 'HTTP 401');
+
+            const auth = await probeLocalServer(base, 'qwen4-35b', 2000, 'sk-strata-123');
+            assert.equal(auth.ok, true);
+            assert.equal(auth.detail, 'qwen4-35b');
+        } finally {
+            srv.close();
+        }
+    });
 });

@@ -272,7 +272,7 @@ export function createCatchupEngine(ctx: ServerContext, deps: CatchupDeps): Catc
                 settings.macFallbackUrl,
                 (url, budget, viaMac) =>
                     callDirectLinuxShowrunner(url, localModel(settings, viaMac), msgs, signal, {
-                        ...(viaMac ? MAC_EXTRA_BODY : {}),
+                        ...(viaMac ? MAC_EXTRA_BODY : { apiKey: settings.linuxApiKey }),
                         forceJsonObject: true,
                         ...budget,
                         onProgress,

@@ -82,6 +82,7 @@ export function getSettings(ctx: ServerContext, db: Database): MaestroSettings {
         uiLanguage: coerceUiLanguage(read('uiLanguage'), DEFAULT_SETTINGS.uiLanguage),
         linuxUrl: String(read('linuxUrl') || DEFAULT_SETTINGS.linuxUrl).trim(),
         linuxModel: String(read('linuxModel') ?? DEFAULT_SETTINGS.linuxModel).trim(),
+        linuxApiKey: String(read('linuxApiKey') ?? DEFAULT_SETTINGS.linuxApiKey).trim(),
         macFallbackUrl: String(read('macFallbackUrl') ?? '').trim(),
         macFallbackModel: String(read('macFallbackModel') ?? '').trim(),
         autoFailover: coerceBool(read('autoFailover'), DEFAULT_SETTINGS.autoFailover),

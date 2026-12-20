@@ -16,7 +16,7 @@ import {
 } from '../shared/types.ts';
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
-import { callLocalWithMacFallback, LinuxBenchedError, localModel, MAC_EXTRA_BODY } from './local-route.ts';
+import { callLocalWithMacFallback, LinuxBenchedError, localAuthHeaders, localModel, MAC_EXTRA_BODY } from './local-route.ts';
 
 export interface ShowrunnerDeps {
     getSettings(db: Database): MaestroSettings;
@@ -936,6 +936,7 @@ export async function callDirectLinuxShowrunner(
     signal?: AbortSignal,
     opts?: {
         forceJsonObject?: boolean;
+        apiKey?: string;
         onProgress?: (note: string) => void;
         timeoutMs?: number;
         firstTokenTimeoutMs?: number;
@@ -1037,7 +1038,7 @@ export async function callDirectLinuxShowrunner(
                     try {
                         resp = await fetch(endpoint, {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json', ...localAuthHeaders(opts?.apiKey) },
                             body: JSON.stringify(tiers[tier]),
                             signal: tierController.signal,
                         });
@@ -1324,7 +1325,7 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
                 settings.macFallbackUrl,
                 (url, budget, viaMac) =>
                     callDirectLinuxShowrunner(url, localModel(settings, viaMac), msgs, signal, {
-                        ...(viaMac ? MAC_EXTRA_BODY : {}),
+                        ...(viaMac ? MAC_EXTRA_BODY : { apiKey: settings.linuxApiKey }),
                         forceJsonObject,
                         ...budget,
                         onProgress: opts?.onProgress,

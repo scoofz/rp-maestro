@@ -232,7 +232,7 @@ export function createCardDigestEngine(ctx: ServerContext): CardDigestEngine {
             settings.macFallbackUrl,
             (url, budget, viaMac) =>
                 callDirectLinuxShowrunner(url, localModel(settings, viaMac), msgs, signal, {
-                    ...(viaMac ? MAC_EXTRA_BODY : {}),
+                    ...(viaMac ? MAC_EXTRA_BODY : { apiKey: settings.linuxApiKey }),
                     ...budget,
                     // a whole card is a long prefill, longer than a Showrunner turn
                     timeoutMs: 300_000,

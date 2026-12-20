@@ -94,11 +94,25 @@ export function localModel(s: { linuxModel: string; macFallbackModel: string }, 
 /** Ollama ignores chat_template_kwargs; only a top-level reasoning_effort turns thinking off. */
 export const MAC_EXTRA_BODY = { extraBody: { reasoning_effort: 'none' } };
 
+/** Optional Bearer Authorization header for local servers that require an API key (Strata, vLLM, llama-server --api-key). */
+export function localAuthHeaders(apiKey?: string): Record<string, string> {
+    const clean = String(apiKey || '').trim();
+    return clean ? { Authorization: `Bearer ${clean}` } : {};
+}
+
 /** One quick look at an OpenAI-compatible server: reachable, and serving `model` when one is named. */
-export async function probeLocalServer(url: string, model: string, timeoutMs = 3000): Promise<{ ok: boolean; detail: string }> {
+export async function probeLocalServer(
+    url: string,
+    model: string,
+    timeoutMs = 3000,
+    apiKey = '',
+): Promise<{ ok: boolean; detail: string }> {
     const base = url.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
     try {
-        const res = await fetch(`${base}/models`, { signal: AbortSignal.timeout(timeoutMs) });
+        const res = await fetch(`${base}/models`, {
+            headers: localAuthHeaders(apiKey),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
         if (!res.ok) return { ok: false, detail: `HTTP ${res.status}` };
         const ids = (((await res.json()) as { data?: Array<{ id?: string }> }).data ?? []).map((m) => m.id ?? '');
         if (model.trim() && !ids.includes(model.trim())) return { ok: false, detail: `model "${model.trim()}" not found` };

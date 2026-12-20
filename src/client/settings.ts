@@ -177,6 +177,19 @@ export function registerSettings(
                         <span class="settings-hint">${esc(tr('set.linuxModel.hint'))}</span>
                     </div>
                     <div class="settings-row">
+                        <label for="rpm-set-linuxApiKey">${esc(tr('set.linuxApiKey.label'))}</label>
+                        <input
+                            id="rpm-set-linuxApiKey"
+                            type="password"
+                            autocomplete="off"
+                            class="glass-input"
+                            data-rpm-text="linuxApiKey"
+                            placeholder="${esc(tr('set.linuxApiKey.placeholder'))}"
+                            value="${esc(getStr(ctx, 'linuxApiKey'))}"
+                        >
+                        <span class="settings-hint">${esc(tr('set.linuxApiKey.hint'))}</span>
+                    </div>
+                    <div class="settings-row">
                         <label for="rpm-set-macFallbackUrl">${esc(tr('set.macFallbackUrl.label'))}</label>
                         <input
                             id="rpm-set-macFallbackUrl"

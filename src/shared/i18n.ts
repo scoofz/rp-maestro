@@ -261,6 +261,10 @@ const EN = {
         'OpenAI-compatible endpoint for your local llama-server. Your NanoGPT key stays in Sigma’s native "RP Maestro" connection profile.',
     'set.linuxModel.label': 'Local Linux model (optional)',
     'set.linuxModel.placeholder': 'Blank = active model loaded by llama-server',
+    'set.linuxApiKey.label': 'Local server API key (optional)',
+    'set.linuxApiKey.placeholder': 'Blank = no Authorization header',
+    'set.linuxApiKey.hint':
+        'Sent as Authorization: Bearer <key> to the Linux server (for Strata, vLLM, LiteLLM, or llama-server --api-key).',
     'set.linuxModel.hint':
         'Leave empty to use whatever model is currently loaded on llama-server.',
     'set.macFallbackUrl.label': 'Mac fallback URL (llama-server or Ollama, optional)',
@@ -609,6 +613,10 @@ const FR: Record<I18nKey, string> = {
         'Endpoint OpenAI-compatible de votre serveur llama-server. La clé NanoGPT reste gérée dans le profil de connexion natif « RP Maestro ».',
     'set.linuxModel.label': 'Modèle local Linux (optionnel)',
     'set.linuxModel.placeholder': 'Vide = modèle actif sur llama-server',
+    'set.linuxApiKey.label': 'Clé API serveur local (optionnel)',
+    'set.linuxApiKey.placeholder': 'Vide = aucun header Authorization',
+    'set.linuxApiKey.hint':
+        'Envoyée en Authorization: Bearer <clé> au serveur Linux (Strata, vLLM, LiteLLM ou llama-server --api-key).',
     'set.linuxModel.hint':
         'Laissez vide pour utiliser directement le modèle actuellement chargé par llama-server.',
     'set.macFallbackUrl.label': 'URL de secours Mac (llama-server ou Ollama, optionnel)',
