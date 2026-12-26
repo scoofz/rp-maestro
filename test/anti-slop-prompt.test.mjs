@@ -23,6 +23,9 @@ const {
     prepareImpersonatePrompt,
     buildImpersonateGuard,
     applyConsecutiveBeatGuard,
+    applyThirdPartySceneOverride,
+    detectThirdPartySceneFocus,
+    extractPrimaryCharName,
 } = await loadTs('src/server/prompt.ts');
 const { cleanSelectedSlopPhrase } = await loadTs('src/client/slop-selection.ts');
 const { parseScribeJson, callDirectLinuxScribe, clearScribeEndpointTierCache, mergeScars } = await loadTs('src/server/scribe.ts');
@@ -1590,5 +1593,109 @@ describe('Impersonate POV guard (`prepareImpersonatePrompt`)', () => {
         assert.equal(cleanSelectedSlopPhrase('*her arrhythmia*'), 'her arrhythmia');
         assert.equal(cleanSelectedSlopPhrase('hi'), '');
         assert.equal(cleanSelectedSlopPhrase('x'.repeat(130)), '');
+    });
+
+    it('detectThirdPartySceneFocus catches split-scene third-party interactions (Celia/Preston case) without false positives', () => {
+        assert.equal(extractPrimaryCharName('Celia | THE PERFECT WIFE, THE WRONG HUSBAND'), 'Celia');
+
+        const cast = [
+            { name: 'Celia', status: 'active', seed: {} },
+            { name: 'Preston Hale', status: 'active', seed: {} },
+            { name: 'Officer Miller', status: 'active', seed: {} },
+        ];
+
+        // Exact Celia #66 scenario: Tom walks into Preston's office and speaks directly to Preston
+        const celiaSplit = detectThirdPartySceneFocus({
+            latestUserMessage:
+                'I push open the door to the corner office.\n**Tom:** "Preston. Good, you\'re back."\nI drop the folder onto his desk.\n**Tom:** "Also, Mrs. Hale mentioned she tried to reach you."',
+            userName: 'Tom',
+            charName: 'Celia | THE PERFECT WIFE, THE WRONG HUSBAND',
+            cast,
+            presentActors: ['Tom', 'Preston Hale', 'Celia'],
+        });
+        assert.deepEqual(celiaSplit, { targets: ['Preston Hale'], mainCharName: 'Celia' });
+
+        // Render inside <gm_context> (EN): must include Scene focus AND omit Celia's subtext from active characters
+        const gmEn = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS },
+            snapshot: null,
+            fronts: null,
+            cast: [
+                { name: 'Celia', status: 'active', agenda: 'Hide the ledger in the kitchen', seed: {} },
+                { name: 'Preston Hale', status: 'active', agenda: 'Keep control of Meridian', seed: {} },
+            ],
+            bench: [],
+            retrievedBeats: [],
+            latestUserMessage: '**Tom:** "Preston. Good, you\'re back."',
+            userName: 'Tom',
+            charName: 'Celia | THE PERFECT WIFE, THE WRONG HUSBAND',
+            chatLang: 'en',
+        });
+        assert.ok(gmEn.includes('Scene focus (IMPORTANT): Tom is currently interacting directly with Preston Hale (separate from Celia)'));
+        assert.equal(gmEn.includes('Hide the ledger in the kitchen'), false, 'Absent main char agenda should be hidden on split-scene turn');
+        assert.ok(gmEn.includes('Keep control of Meridian'), 'Active third-party NPC agenda should be kept');
+
+        // Trailing role:'user' OOC override
+        const overridden = applyThirdPartySceneOverride(
+            [{ role: 'user', content: '**Tom:** "Preston. Good, you\'re back."' }],
+            { targets: ['Preston Hale'], mainCharName: 'Celia', userName: 'Tom', chatLang: 'en' },
+        );
+        assert.equal(overridden[overridden.length - 1].role, 'user');
+        assert.ok(overridden[overridden.length - 1].content.includes('SCENE OVERRIDE — FOR THIS TURN ONLY, PLAY Preston Hale (NOT Celia)'));
+
+        // Never invent a phantom NPC from dialogue openers like "Alright, ..." or "Seriously, ..."
+        assert.equal(
+            detectThirdPartySceneFocus({
+                latestUserMessage: '"Alright, but no more soul-bearing for the next hour." *I smile*',
+                userName: 'Tom',
+                charName: 'Celia',
+                cast,
+            }),
+            null,
+        );
+        assert.equal(
+            detectThirdPartySceneFocus({
+                latestUserMessage: '"Seriously, you have to see this."',
+                userName: 'Tom',
+                charName: 'Celia',
+                cast,
+            }),
+            null,
+        );
+
+        // French split scene
+        const gmFr = renderGmContext({
+            settings: { ...DEFAULT_SETTINGS },
+            snapshot: null,
+            fronts: null,
+            cast: [{ name: 'Claire', status: 'active', seed: {} }, { name: 'Laurent', status: 'active', seed: {} }],
+            bench: [],
+            retrievedBeats: [],
+            latestUserMessage: 'Je pousse la porte du bureau de Laurent. « Laurent, on doit parler. »',
+            userName: 'Luc',
+            charName: 'Claire',
+            chatLang: 'fr',
+        });
+        assert.ok(gmFr.includes('Focus de scène (IMPORTANT) : Luc interagit directement avec Laurent (séparément de Claire)'));
+
+        // Zero false positives: addressing Celia directly or generic dialogue
+        assert.equal(
+            detectThirdPartySceneFocus({
+                latestUserMessage: '"Celia, Preston is lying to us!" *I grab Celia\'s hand*',
+                userName: 'Tom',
+                charName: 'Celia | THE PERFECT WIFE, THE WRONG HUSBAND',
+                cast,
+            }),
+            null,
+        );
+        assert.equal(
+            detectThirdPartySceneFocus({
+                latestUserMessage: '"Well, I guess you\'re right." *I smile*',
+                userName: 'Tom',
+                charName: 'Celia',
+                cast,
+            }),
+            null,
+        );
     });
 });

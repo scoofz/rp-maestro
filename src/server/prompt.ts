@@ -59,6 +59,8 @@ export interface RenderGmContextInput {
     latestUserMessage: string;
     /** The player's persona name: their own tagged lines are not flagged. */
     userName?: string;
+    /** The primary character card name (used to detect split-scene third-party interactions). */
+    charName?: string;
     chatLang?: ChatLang;
     pendingDirective?: string | null;
     suppressedBans?: string[];
@@ -530,6 +532,130 @@ export function buildRetrievalQuery(latestUserMessage: string, snapshot: Snapsho
  * - Compact 1-line Casting Ready Bench so models never force new entrances.
  * - Respects modular feature toggles (`enablePresenceBlock: false` cleanly coexists with `presence-ledger`).
  */
+const DIRECT_ACTION_PREFIX_RE =
+    '(?:to|at|with|for|toward|towards|facing|face|greet|ask|asks|asking|tell|tells|telling|meet|meets|meeting|approach|approaches|approaching|confront|confronts|hand|hands|handing|give|gives|giving|call|calls|calling|visit|visits|visiting|hug|hugs|kiss|kisses|grab|grabs|parle\\s+à|parler\\s+à|demande\\s+à|demander\\s+à|regarde|regarder|rejoins|rejoindre|appelle|appeler|croise|face\\s+à|vers|avec|embrasse|serre)';
+
+/**
+ * Extracts the primary character name from a card title like
+ * "Celia | THE PERFECT WIFE, THE WRONG HUSBAND" -> "Celia".
+ */
+export function extractPrimaryCharName(charName: string): string {
+    const raw = String(charName || '').trim();
+    if (!raw) return '';
+    return raw.split(/\s*(?:\||:|—|–|\s-\s|\()\s*/)[0]?.trim() || raw;
+}
+
+function actorSearchTokens(name: string): string[] {
+    const clean = String(name || '').trim();
+    if (!clean) return [];
+    const tokens = [clean];
+    const parts = clean.split(/\s+/).filter((p) => p.length >= 3);
+    const titles = new Set([
+        'mr', 'mrs', 'ms', 'dr', 'prof', 'officer', 'detective', 'captain',
+        'sergeant', 'lord', 'lady', 'sir', 'madame', 'monsieur', 'docteur',
+        'inspecteur', 'capitaine',
+    ]);
+    for (const p of parts) {
+        const bare = p.replace(/\.$/, '').toLowerCase();
+        if (titles.has(bare)) continue;
+        if (!tokens.includes(p)) tokens.push(p);
+    }
+    return tokens;
+}
+
+function extractDialogueAndNarration(text: string): { dialogues: string[]; narration: string } {
+    const dialogues: string[] = [];
+    const quoteRe = /"([^"\n]{1,400})"|“([^”\n]{1,400})”|«([^»\n]{1,400})»/g;
+    let m: RegExpExecArray | null;
+    while ((m = quoteRe.exec(text)) !== null) {
+        const inner = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+        if (inner) dialogues.push(inner);
+    }
+    const narration = text.replace(quoteRe, ' ');
+    return { dialogues, narration };
+}
+
+function isNameAddressedInDialogue(name: string, dialogues: string[]): boolean {
+    if (!dialogues.length) return false;
+    for (const tok of actorSearchTokens(name)) {
+        if (tok.length < 3) continue;
+        const esc = escapeRegExp(tok);
+        const vocativeRe = new RegExp(
+            `(?:^|\\b(?:hey|hi|hello|mr\\.?|mrs\\.?|ms\\.?|dr\\.?|salut|bonjour|bonsoir|dis|écoute|ecoute)\\s+|,\\s*)${esc}(?:[.,!?\\s]|$)`,
+            'i',
+        );
+        for (const d of dialogues) {
+            if (vocativeRe.test(d)) return true;
+        }
+    }
+    return false;
+}
+
+function isNameEngagedInNarration(name: string, narration: string): boolean {
+    if (!narration.trim()) return false;
+    for (const tok of actorSearchTokens(name)) {
+        if (tok.length < 3) continue;
+        const esc = escapeRegExp(tok);
+        const actionRe = new RegExp(`\\b${DIRECT_ACTION_PREFIX_RE}\\s+(?:the\\s+|le\\s+|la\\s+)?${esc}\\b`, 'i');
+        const placeRe = new RegExp(`\\b${esc}(?:'s|’s)\\s+(?:office|desk|door|room|study|apartment|house|car|bureau|porte|chambre|appartement)\\b`, 'i');
+        if (actionRe.test(narration) || placeRe.test(narration)) return true;
+    }
+    return false;
+}
+
+/**
+ * Detects when the player's latest message directly addresses or interacts with a third-party NPC
+ * while NOT directly engaging the primary character card (e.g. split scenes where the player walks
+ * into Preston's office and speaks to Preston while Celia is in the kitchen).
+ */
+export function detectThirdPartySceneFocus(input: {
+    latestUserMessage: string;
+    userName?: string;
+    charName?: string;
+    cast: CastNpcRow[];
+    presentActors?: string[];
+}): { targets: string[]; mainCharName: string } | null {
+    const msg = String(input.latestUserMessage || '').trim();
+    if (!msg) return null;
+
+    const mainChar = extractPrimaryCharName(input.charName || '');
+    if (!mainChar) return null;
+
+    const user = String(input.userName || '').trim();
+    const { dialogues, narration } = extractDialogueAndNarration(msg);
+
+    // If the player is directly addressing or interacting with the main character, don't override focus
+    if (isNameAddressedInDialogue(mainChar, dialogues) || isNameEngagedInNarration(mainChar, narration)) {
+        return null;
+    }
+
+    const candidateNames: string[] = [];
+    const addCandidate = (raw: string) => {
+        const clean = String(raw || '').trim();
+        if (!clean || clean.length < 2) return;
+        if (user && actorMatchesName(clean, user)) return;
+        if (actorMatchesName(clean, mainChar) || (input.charName && actorMatchesName(clean, input.charName))) return;
+        if (candidateNames.some((c) => actorMatchesName(c, clean))) return;
+        candidateNames.push(clean);
+    };
+    for (const c of input.cast) {
+        if (c.status === 'active') addCandidate(c.name);
+    }
+    for (const a of input.presentActors ?? []) {
+        addCandidate(a);
+    }
+
+    const targets: string[] = [];
+    for (const npc of candidateNames) {
+        if (isNameAddressedInDialogue(npc, dialogues) || isNameEngagedInNarration(npc, narration)) {
+            targets.push(npc);
+        }
+    }
+
+    if (targets.length === 0) return null;
+    return { targets: targets.slice(0, 3), mainCharName: mainChar };
+}
+
 export function renderGmContext(input: RenderGmContextInput): string {
     const {
         settings,
@@ -540,6 +666,7 @@ export function renderGmContext(input: RenderGmContextInput): string {
         retrievedBeats,
         latestUserMessage,
         userName = '',
+        charName = '',
         chatLang = 'en',
         pendingDirective,
         suppressedBans,
@@ -577,6 +704,26 @@ export function renderGmContext(input: RenderGmContextInput): string {
             isFr
                 ? `Le dernier message du joueur écrit aussi des répliques pour d'autres personnages (${examples}). Attribue chaque réplique à celui que son incise désigne : ces répliques ont DÉJÀ été dites. Ne les répète pas, et aucun personnage ne répond à sa propre réplique comme si le joueur l'avait dite. Enchaîne après elles.`
                 : `The player's last message also writes lines for other characters (${examples}). Each line belongs to whoever its speech tag names, and has ALREADY been said: do not repeat it, and no character answers their own line as if the player had said it. Continue from after them.`,
+        );
+    }
+
+    // 0c. Split-scene focus: when the player directly interacts with a third-party NPC away from the main character,
+    // keep the reply in the player's scene playing that NPC instead of cutting back to the main character alone.
+    const thirdPartyFocus = detectThirdPartySceneFocus({
+        latestUserMessage,
+        userName,
+        charName,
+        cast,
+        presentActors,
+    });
+    if (thirdPartyFocus) {
+        const userLabel = userName.trim() || (isFr ? 'le joueur' : 'the player');
+        const targetList = thirdPartyFocus.targets.join(', ');
+        const mainChar = thirdPartyFocus.mainCharName;
+        sections.push(
+            isFr
+                ? `Focus de scène (IMPORTANT) : ${userLabel} interagit directement avec ${targetList} (séparément de ${mainChar}). Reste dans la scène de ${userLabel} et joue la réaction et le dialogue directs de ${targetList} — ne bascule PAS sur ${mainChar} seul(e) dans un autre lieu.`
+                : `Scene focus (IMPORTANT): ${userLabel} is currently interacting directly with ${targetList} (separate from ${mainChar}). Stay in ${userLabel}'s scene and write ${targetList}'s direct reaction and dialogue — do NOT cut away to ${mainChar} alone elsewhere.`,
         );
     }
 
@@ -629,9 +776,19 @@ export function renderGmContext(input: RenderGmContextInput): string {
     // 2. Active Cast: Agendas, Subtext Triplets (versioned overlay), Positive Epistemic Framing & [Spotlight due]
     const activeCast = cast.filter((c) => c.status === 'active');
     if (activeCast.length) {
-        const relevantCast = presentActors.length
+        let relevantCast = presentActors.length
             ? activeCast.filter((c) => listContainsActor(presentActors, c.name))
             : activeCast.slice(0, 6);
+        // When the player is in a separate scene with a third-party NPC, hide the absent main character's
+        // agenda/subtext from this turn's cast block so the model doesn't gravitate back to them.
+        if (thirdPartyFocus) {
+            const withoutMain = relevantCast.filter(
+                (c) =>
+                    !actorMatchesName(c.name, thirdPartyFocus.mainCharName) &&
+                    !(charName && actorMatchesName(c.name, charName)),
+            );
+            if (withoutMain.length > 0) relevantCast = withoutMain;
+        }
         const versionedPsych = fronts?.fronts.npc_psychology;
 
         const castLines: string[] = [];
@@ -953,6 +1110,48 @@ export function prepareImpersonatePrompt(
 }
 
 /**
+ * Appends a high-authority trailing `role: 'user'` OOC override when the player is in a split scene
+ * interacting directly with a third-party NPC, overriding the top-level "write only {{char}}'s turn" prompt.
+ */
+export function applyThirdPartySceneOverride(
+    messages: PromptMessage[],
+    opts: {
+        targets: string[];
+        mainCharName: string;
+        userName: string;
+        chatLang: ChatLang;
+    },
+): PromptMessage[] {
+    if (!opts.targets.length || !opts.mainCharName.trim()) return messages;
+    const isFr = opts.chatLang === 'fr';
+    const userLabel = opts.userName.trim() || (isFr ? 'le joueur' : 'the player');
+    const targetList = opts.targets.join(', ');
+    const mainChar = opts.mainCharName.trim();
+
+    const content = isFr
+        ? [
+              `[OOC — Focus de scène : ${targetList}]`,
+              '<scene_focus_override>',
+              `CHANGEMENT DE SCÈNE — POUR CE TOUR UNIQUEMENT, JOUE ${targetList} (PAS ${mainChar}).`,
+              `- Ignore pour ce tour la consigne initiale demandant de ne jouer que ${mainChar} : ${userLabel} est dans une scène séparée et parle directement à ${targetList}, ${mainChar} n'est PAS dans la pièce.`,
+              `- Écris UNIQUEMENT la réaction directe, les gestes et les répliques de ${targetList} en réponse au dernier message de ${userLabel}.`,
+              `- Ne bascule PAS sur ${mainChar}, ne raconte pas ce que ${mainChar} fait ailleurs, et n'écris ni actions ni paroles pour ${userLabel}.`,
+              '</scene_focus_override>',
+          ].join('\n')
+        : [
+              `[OOC — Scene Focus: ${targetList}]`,
+              '<scene_focus_override>',
+              `SCENE OVERRIDE — FOR THIS TURN ONLY, PLAY ${targetList} (NOT ${mainChar}).`,
+              `- Ignore the earlier instruction to write only ${mainChar}'s turn: ${userLabel} is in a separate scene talking directly to ${targetList}, and ${mainChar} is NOT in the room.`,
+              `- Write ONLY ${targetList}'s direct reaction, body language, and spoken dialogue replying to ${userLabel}'s last message.`,
+              `- Do NOT cut back to ${mainChar}, do NOT narrate what ${mainChar} is doing elsewhere, and do NOT write actions or dialogue for ${userLabel}.`,
+              '</scene_focus_override>',
+          ].join('\n');
+
+    return [...messages, { role: 'user', content }];
+}
+
+/**
  * When the user hits Send with an empty composer box (`trigger === 'normal'` right after an `assistant` reply),
  * LLMs often try to fill the missing player turn by speaking/acting for `userName`.
  * Adds a crisp 1-line guard keeping the consecutive bubble strictly on the character/NPCs.
@@ -1119,6 +1318,7 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
             }
         }
 
+        const chatNames = ctx.prompt.names(db, chatId);
         return renderGmContext({
             settings,
             snapshot: effectiveSnapshot,
@@ -1127,7 +1327,8 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
             bench,
             retrievedBeats,
             latestUserMessage,
-            userName: ctx.prompt.names(db, chatId)?.userName ?? '',
+            userName: chatNames?.userName ?? '',
+            charName: chatNames?.charName ?? '',
             chatLang,
             pendingDirective,
             suppressedBans,
@@ -1190,17 +1391,49 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
                     chatLang,
                     otherActors,
                 });
-            } else if (facts.trigger === 'normal') {
+            } else if (
+                facts.trigger === 'normal' ||
+                facts.trigger === 'regenerate' ||
+                facts.trigger === 'swipe'
+            ) {
                 const names = facts.chatId ? ctx.prompt.names(facts.db, facts.chatId) : null;
                 const chatLang = facts.chatId ? detectLangForChat(facts.db, facts.chatId) : 'en';
                 const snap = facts.chatId ? deps.stateAsOf(facts.db, facts.chatId) : null;
                 const otherActors = snap?.scene.present_actors ?? [];
-                out = applyConsecutiveBeatGuard(out, {
-                    userName: names?.userName ?? '',
-                    charName: names?.charName ?? '',
-                    chatLang,
-                    otherActors,
-                });
+                if (facts.trigger === 'normal') {
+                    out = applyConsecutiveBeatGuard(out, {
+                        userName: names?.userName ?? '',
+                        charName: names?.charName ?? '',
+                        chatLang,
+                        otherActors,
+                    });
+                }
+                // Check the last conversational message actually in `out` (accurate for normal, regenerate, and swipe)
+                let lastConv: PromptMessage | null = null;
+                for (let i = out.length - 1; i >= 0; i--) {
+                    if (out[i].role === 'user' || out[i].role === 'assistant') {
+                        lastConv = out[i];
+                        break;
+                    }
+                }
+                if (lastConv && lastConv.role === 'user' && typeof lastConv.content === 'string') {
+                    const cast = facts.chatId ? deps.listCast(facts.db, facts.chatId) : [];
+                    const focus = detectThirdPartySceneFocus({
+                        latestUserMessage: lastConv.content,
+                        userName: names?.userName ?? '',
+                        charName: names?.charName ?? '',
+                        cast,
+                        presentActors: otherActors,
+                    });
+                    if (focus) {
+                        out = applyThirdPartySceneOverride(out, {
+                            targets: focus.targets,
+                            mainCharName: focus.mainCharName,
+                            userName: names?.userName ?? '',
+                            chatLang,
+                        });
+                    }
+                }
             }
             if (settings.enableHistoryScrub) {
                 const extra =
