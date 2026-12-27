@@ -289,11 +289,38 @@ export function renderStyleAnchors(
 /**
  * Renders completed `scene_summary` beats as a static pre-history chronicle.
  */
+function summarySimilarity(a: string, b: string): number {
+    const setA = new Set(tokenizeKeywords(a));
+    const setB = new Set(tokenizeKeywords(b));
+    if (setA.size === 0 || setB.size === 0) return 0;
+    let inter = 0;
+    for (const w of setA) {
+        if (setB.has(w)) inter++;
+    }
+    const union = setA.size + setB.size - inter;
+    return union > 0 ? inter / union : 0;
+}
+
 export function renderArchive(sceneSummaries: BeatRow[], chatLang: ChatLang = 'en'): string {
-    const kept = sceneSummaries
-        .filter((b) => b.summary.trim())
-        .slice(-MAX_ARCHIVE_SUMMARIES);
-    if (!kept.length) return '';
+    const valid = sceneSummaries.filter((b) => b.summary.trim());
+    if (!valid.length) return '';
+
+    // Collapse near-duplicate summaries (keep the latest phrasing in any duplicate cluster)
+    const deduped: BeatRow[] = [];
+    for (const b of valid) {
+        const last = deduped[deduped.length - 1];
+        if (last && (last.summary.trim().toLowerCase() === b.summary.trim().toLowerCase() || summarySimilarity(last.summary, b.summary) >= 0.65)) {
+            deduped[deduped.length - 1] = b;
+        } else {
+            deduped.push(b);
+        }
+    }
+
+    // Pin the earliest origin summary alongside the newest summaries so early premise/memories never scroll off > 200 turns
+    const kept =
+        deduped.length > MAX_ARCHIVE_SUMMARIES
+            ? [deduped[0], ...deduped.slice(-(MAX_ARCHIVE_SUMMARIES - 1))]
+            : deduped;
 
     const isFr = chatLang === 'fr';
     const turnWord = isFr ? 'Tour' : 'Turn';
@@ -501,11 +528,34 @@ export function findVoicedLines(text: string, userName = ''): string[] {
         .map((f) => f.excerpt);
 }
 
+const RETRIEVAL_GENERIC_WORDS = new Set([
+    'don', 'aren', 'isn', 'wasn', 'weren', 'doesn', 'didn', 'won', 'couldn', 'wouldn', 'shouldn',
+    'one', 'two', 'who', 'what', 'when', 'why', 'how', 'his', 'her', 'him', 'she', 'you', 'they',
+    'know', 'like', 'just', 'really', 'think', 'feel', 'make', 'makes', 'made', 'want', 'wants',
+    'people', 'person', 'thing', 'things', 'something', 'anything', 'nothing', 'everything',
+    'usually', 'always', 'never', 'still', 'again', 'maybe', 'probably', 'actually', 'honestly',
+    'around', 'about', 'through', 'before', 'after', 'being', 'going', 'doing', 'getting',
+    'would', 'could', 'should', 'might', 'there', 'their', 'these', 'those', 'where', 'which',
+    'smile', 'smiles', 'laugh', 'laughs', 'nods', 'looks', 'turns', 'says', 'asks', 'shrug',
+    'rare', 'most', 'very', 'much', 'more', 'some', 'good', 'nice', 'well', 'yeah', 'okay',
+    'sais', 'pense', 'crois', 'veux', 'faire', 'fait', 'gens', 'chose', 'choses', 'toujours',
+    'jamais', 'encore', 'vraiment', 'peut', 'etre', 'avoir', 'comme', 'dans', 'avec', 'pour',
+]);
+
 export function buildRetrievalQuery(latestUserMessage: string, snapshot: SnapshotRow | null): string {
     const terms: string[] = [];
     const seen = new Set<string>();
-    const pushTerms = (text: string, max: number) => {
-        for (const w of tokenizeKeywords(text)) {
+    const pushTerms = (text: string, max: number, filterGeneric = false) => {
+        const raw = tokenizeKeywords(text);
+        const candidates = filterGeneric
+            ? [
+                  // Prefer concrete >= 4-char words not in the generic filler set (preserving tail anchors like "lemon tart")
+                  ...raw.filter((w) => w.length >= 4 && !RETRIEVAL_GENERIC_WORDS.has(w)),
+                  ...raw.filter((w) => w.length < 4 && !RETRIEVAL_GENERIC_WORDS.has(w)),
+                  ...raw.filter((w) => RETRIEVAL_GENERIC_WORDS.has(w)),
+              ]
+            : raw;
+        for (const w of candidates) {
             if (seen.has(w)) continue;
             seen.add(w);
             terms.push(w);
@@ -513,11 +563,12 @@ export function buildRetrievalQuery(latestUserMessage: string, snapshot: Snapsho
         }
     };
 
-    pushTerms(latestUserMessage, 6);
+    // Keep up to 14 concrete keywords from the player's latest message so late-sentence anchors (e.g. "lemon tart") are never truncated
+    pushTerms(latestUserMessage, 14, true);
     if (snapshot) {
-        if (snapshot.scene.location) pushTerms(snapshot.scene.location, 8);
+        if (snapshot.scene.location) pushTerms(snapshot.scene.location, 16);
         for (const actor of snapshot.scene.present_actors) {
-            pushTerms(actor, 10);
+            pushTerms(actor, 18);
         }
     }
     return terms.join(' ');

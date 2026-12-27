@@ -53,6 +53,7 @@ export const KNOWN_SLOP_PHRASES: readonly string[] = [
     // English clichés
     'shiver down',
     'breath hitched',
+    'breath hitches',
     'a beat of silence',
     'air thick with',
     'couldn\'t help but',
@@ -79,6 +80,10 @@ export const KNOWN_SLOP_PHRASES: readonly string[] = [
     'race you to',
     'loser has to',
     'loser buys',
+    'solitary tear',
+    'ghost of a smile',
+    'gilded cage',
+    'voice is soft',
     // French clichés
     'un frisson parcourut',
     'souffle se coupa',
@@ -89,6 +94,9 @@ export const KNOWN_SLOP_PHRASES: readonly string[] = [
     'les jointures blanches',
     'regard s\'assombrit',
     'tension palpable',
+    'une larme solitaire',
+    'fantôme de sourire',
+    'cage dorée',
     'quelque chose changea entre',
     'le temps sembla suspendre',
     'lourd de sous-entendus',

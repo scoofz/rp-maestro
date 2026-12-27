@@ -109,6 +109,69 @@ function scrubSentence(sentence: string, phrases: readonly string[]): string {
     return kept.join(' ').replace(/,\s*$/, '.').replace(/,(\s*[.!?…])$/, '$1');
 }
 
+/**
+ * Drops the negating half of the LLM rhetorical cliché "It's not X. It's Y." / "It's not X; it's Y."
+ * (and FR "Ce n'est pas X. C'est Y.") inside narration ONLY (never touches dialogue).
+ */
+const NOT_X_PERIOD_EN_RE = /^(?:\*\s*)?(?:It['’]s|It is|It was|That['’]s|That is|That was|This is|This was|This isn['’]t|This wasn['’]t|That isn['’]t|That wasn['’]t|It isn['’]t|It wasn['’]t)\s+(?:not\s+)?[^.!?…\n]{3,90}[.!?…]$/i;
+const POSITIVE_FOLLOW_EN_RE = /^(?:\*\s*)?(?:It['’]s|It is|It was|That['’]s|That is|That was|This is|This was)\s+/i;
+const NOT_X_SEMI_EN_RE = /(\*\s*)?(?:It['’]s|It is|It was|That['’]s|That is|This is|This isn['’]t|It isn['’]t|It wasn['’]t)\s+(?:not\s+)?[^;—–\n]{3,90}\s*[;—–]\s*(it['’]s|it is|it was|that['’]s|this is)\s+/gi;
+
+const NOT_X_PERIOD_FR_RE = /^(?:\*\s*)?(?:Ce n['’]est pas|Ce n['’]était pas|Il ne s['’]agit pas)\s+[^.!?…\n]{3,90}[.!?…]$/i;
+const POSITIVE_FOLLOW_FR_RE = /^(?:\*\s*)?(?:C['’]est|C['’]était)\s+/i;
+const NOT_X_SEMI_FR_RE = /(\*\s*)?(?:Ce n['’]est pas|Ce n['’]était pas)\s+[^;—–\n]{3,90}\s*[;—–]\s*(c['’]est|c['’]était)\s+/gi;
+
+export function stripNotXButYContrast(text: string): string {
+    if (!text) return text;
+    let changed = false;
+    const paragraphs = text.split(/(\n+)/).map((chunk) => {
+        if (/^\n+$/.test(chunk) || !chunk.trim() || DIALOGUE_RE.test(chunk)) return chunk;
+
+        // 1. Semicolon / em-dash form: "It's not X; it's Y" -> "It's Y"
+        let next = chunk.replace(NOT_X_SEMI_EN_RE, (full, star: string | undefined, keep: string) => {
+            if (!/\b(?:not|isn['’]t|wasn['’]t)\b/i.test(full)) return full;
+            changed = true;
+            const cap = keep.charAt(0).toUpperCase() + keep.slice(1);
+            return `${star ?? ''}${cap} `;
+        });
+        next = next.replace(NOT_X_SEMI_FR_RE, (_m, star: string | undefined, keep: string) => {
+            changed = true;
+            const cap = keep.charAt(0).toUpperCase() + keep.slice(1);
+            return `${star ?? ''}${cap} `;
+        });
+
+        // 2. Two-sentence form: "It's not X. It's Y." -> "It's Y."
+        const sentences = next.split(/(?<=[.!?…])\s+/);
+        if (sentences.length >= 2) {
+            const kept: string[] = [];
+            for (let i = 0; i < sentences.length; i++) {
+                const cur = sentences[i];
+                const nxt = sentences[i + 1];
+                if (nxt && !DIALOGUE_RE.test(cur) && !DIALOGUE_RE.test(nxt) && wordCount(cur) <= 14) {
+                    const isEnNeg =
+                        NOT_X_PERIOD_EN_RE.test(cur) &&
+                        /\b(?:not|isn['’]t|wasn['’]t)\b/i.test(cur) &&
+                        POSITIVE_FOLLOW_EN_RE.test(nxt);
+                    const isFrNeg = NOT_X_PERIOD_FR_RE.test(cur) && POSITIVE_FOLLOW_FR_RE.test(nxt);
+                    if (isEnNeg || isFrNeg) {
+                        if (/^\*/.test(cur) && !/^\*/.test(nxt)) {
+                            sentences[i + 1] = `*${nxt}`;
+                        }
+                        changed = true;
+                        continue;
+                    }
+                }
+                kept.push(cur);
+            }
+            next = kept.join(' ');
+        }
+        return next;
+    });
+    if (!changed) return text;
+    const result = paragraphs.join('').trim();
+    return result ? result : text;
+}
+
 /** Removes cliché-carrying narration from one reply; returns the original if nothing (or everything) would go. */
 export function scrubText(text: string, phrases: readonly string[]): string {
     if (!text || !phrases.length) return text;
@@ -148,7 +211,9 @@ export function scrubHistory(
     return messages.map((m, i) => {
         if (m.role !== 'assistant' || typeof m.content !== 'string') return m;
         if (opts?.keepLastAssistant && i === lastIdx) return m;
-        const content = stripMetaChoiceEnding(scrubText(m.content, recent.has(i) ? allPhrases : staticPhrases));
+        const content = stripMetaChoiceEnding(
+            stripNotXButYContrast(scrubText(m.content, recent.has(i) ? allPhrases : staticPhrases)),
+        );
         return content === m.content ? m : { ...m, content };
     });
 }

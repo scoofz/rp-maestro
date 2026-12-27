@@ -194,9 +194,9 @@ export function analyzeSlopAndCadence(
     // 3b. Cloud-model cadence loops across the last 3 replies (for models without logit_bias)
     const recent3 = windowReplies.slice(-3).join('\n\n');
     const contrastEnRe =
-        /\bnot\s+[a-z']+(?:\s+[a-z']+){0,2}[.,—–-]\s*(?:not\s+[a-z']+(?:\s+[a-z']+){0,2}[.,—–-]\s*)?just\b/gi;
+        /\bnot\s+[a-z']+(?:\s+[a-z']+){0,2}[.,—–-]\s*(?:not\s+[a-z']+(?:\s+[a-z']+){0,2}[.,—–-]\s*)?just\b|\b(?:it['’]s|it is|it was|that['’]s|it isn['’]t|it wasn['’]t)\s+(?:not\s+)?[^.!?…;\n]{3,80}[.;—–]\s*(?:it['’]s|it is|it was|that['’]s)\b/gi;
     const contrastFrRe =
-        /\bpas\s+[a-zà-öø-ÿ']+(?:\s+[a-zà-öø-ÿ']+){0,2}[.,—–-]\s*(?:pas\s+[a-zà-öø-ÿ']+(?:\s+[a-zà-öø-ÿ']+){0,2}[.,—–-]\s*)?juste\b/gi;
+        /\bpas\s+[a-zà-öø-ÿ']+(?:\s+[a-zà-öø-ÿ']+){0,2}[.,—–-]\s*(?:pas\s+[a-zà-öø-ÿ']+(?:\s+[a-zà-öø-ÿ']+){0,2}[.,—–-]\s*)?juste\b|\b(?:ce n['’]est pas|ce n['’]était pas)\s+[^.!?…;\n]{3,80}[.;—–]\s*(?:c['’]est|c['’]était)\b/gi;
     const isolatedItalicRe = /(^|[\s—–-])\*([a-zà-öø-ÿ]{3,14})\*(?=[\s.,!?—–-]|$)/gi;
 
     const contrastHits =

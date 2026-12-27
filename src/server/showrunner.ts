@@ -512,6 +512,26 @@ export function parseShowrunnerJson(raw: string): ShowrunnerOutput | null {
     return null;
 }
 
+function summaryTokenJaccard(a: string, b: string): number {
+    const tok = (s: string) =>
+        new Set(
+            String(s || '')
+                .toLowerCase()
+                .replace(/[^a-z0-9à-öø-ÿ]+/gi, ' ')
+                .split(/\s+/)
+                .filter((w) => w.length >= 4),
+        );
+    const setA = tok(a);
+    const setB = tok(b);
+    if (setA.size === 0 || setB.size === 0) return 0;
+    let inter = 0;
+    for (const w of setA) {
+        if (setB.has(w)) inter++;
+    }
+    const union = setA.size + setB.size - inter;
+    return union > 0 ? inter / union : 0;
+}
+
 /**
  * Merges Showrunner updates onto previous FrontsState.
  * Auto-expires conditional Pressures whose age in active turns exceeds `ttl_turns`
@@ -571,18 +591,37 @@ export function mergeFrontsState(
     }
     const pressures = Array.from(alivePressures.values()).slice(-MAX_PRESSURES);
 
-    // 3. Offscreen log: retain active-branch entries and append new deduped ones
-    const offscreen: OffscreenEvent[] = prev.offscreen_log.filter((e) => activeMsgIds.has(e.msg_id));
-    const seenSummaries = new Set(offscreen.map((e) => e.summary.toLowerCase()));
+    // 3. Offscreen log: retain active-branch entries and append new deduped ones (exact + near-duplicate Jaccard >= 0.6)
+    const offscreen: OffscreenEvent[] = [];
+    for (const e of prev.offscreen_log) {
+        if (!activeMsgIds.has(e.msg_id)) continue;
+        const dupIdx = offscreen.findIndex(
+            (kept) =>
+                kept.summary.toLowerCase() === e.summary.toLowerCase() ||
+                summaryTokenJaccard(kept.summary, e.summary) >= 0.6,
+        );
+        if (dupIdx >= 0) {
+            offscreen[dupIdx] = e;
+        } else {
+            offscreen.push(e);
+        }
+    }
     for (const ev of output.offscreen_events) {
-        const key = ev.summary.toLowerCase();
-        if (seenSummaries.has(key)) continue;
-        seenSummaries.add(key);
-        offscreen.push({
+        const dupIdx = offscreen.findIndex(
+            (kept) =>
+                kept.summary.toLowerCase() === ev.summary.toLowerCase() ||
+                summaryTokenJaccard(kept.summary, ev.summary) >= 0.6,
+        );
+        const nextEntry: OffscreenEvent = {
             msg_id: anchorMsgId,
             summary: ev.summary,
             actors: ev.actors,
-        });
+        };
+        if (dupIdx >= 0) {
+            offscreen[dupIdx] = nextEntry;
+        } else {
+            offscreen.push(nextEntry);
+        }
     }
 
     // 4. Versioned NPC psychology map (stored inside x_rp_maestro_fronts for swipe/delete rollback)
@@ -1455,21 +1494,28 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
 
             deps.upsertFronts(db, frontsRow);
             if (parsed.scene_summary) {
-                deps.insertBeats(db, [
-                    {
-                        chat_id: chatId,
-                        seq: anchor.seq,
-                        digest,
-                        kind: 'scene_summary',
-                        summary: parsed.scene_summary,
-                        evidence_quote: '',
-                        entities: snapshot?.scene.present_actors ?? [],
-                        visibility: 'scene',
-                        witnesses: snapshot?.scene.present_actors ?? [],
-                        invalidated_at_msg_id: null,
-                        created_at: now,
-                    },
-                ]);
+                const lastSummaryBeat = [...activeBeats].reverse().find((b) => b.kind === 'scene_summary');
+                const isNearDuplicate =
+                    lastSummaryBeat &&
+                    (lastSummaryBeat.summary.trim().toLowerCase() === parsed.scene_summary.trim().toLowerCase() ||
+                        summaryTokenJaccard(lastSummaryBeat.summary, parsed.scene_summary) >= 0.65);
+                if (!isNearDuplicate) {
+                    deps.insertBeats(db, [
+                        {
+                            chat_id: chatId,
+                            seq: anchor.seq,
+                            digest,
+                            kind: 'scene_summary',
+                            summary: parsed.scene_summary,
+                            evidence_quote: '',
+                            entities: snapshot?.scene.present_actors ?? [],
+                            visibility: 'scene',
+                            witnesses: snapshot?.scene.present_actors ?? [],
+                            invalidated_at_msg_id: null,
+                            created_at: now,
+                        },
+                    ]);
+                }
             }
             if (parsed.npc_updates.length > 0) {
                 deps.updateCastPsychology(db, chatId, parsed.npc_updates, anchor.id, digest);

@@ -18,6 +18,7 @@ const {
     renderGmContext,
     renderStyleAnchors,
     renderArchive,
+    buildRetrievalQuery,
     dedupeAndFilterScars,
     selectCloudRestMotifs,
     prepareImpersonatePrompt,
@@ -28,6 +29,7 @@ const {
     extractPrimaryCharName,
 } = await loadTs('src/server/prompt.ts');
 const { cleanSelectedSlopPhrase } = await loadTs('src/client/slop-selection.ts');
+const { stripNotXButYContrast } = await loadTs('src/server/history-scrub.ts');
 const { parseScribeJson, callDirectLinuxScribe, clearScribeEndpointTierCache, mergeScars } = await loadTs('src/server/scribe.ts');
 const {
     parseShowrunnerJson,
@@ -1697,5 +1699,62 @@ describe('Impersonate POV guard (`prepareImpersonatePrompt`)', () => {
             }),
             null,
         );
+    });
+
+    it('v1.5.4: stripNotXButYContrast cleans EN/FR rhetorical contrasts without touching dialogue, renderArchive pins origin, and buildRetrievalQuery keeps late anchors', () => {
+        // 1. EN period & semicolon contrasts stripped, dialogue preserved
+        const sampleEn = [
+            '*It’s not a deflection. It’s the most honest answer you could possibly give.*',
+            '*This is not seduction. This is worship.*',
+            '*It\'s not the armor of the perfect wife; it\'s the quiet confidence of a woman.*',
+            '"It\'s not a joke. It\'s a promise," she says.',
+        ].join('\n\n');
+        const cleanedEn = stripNotXButYContrast(sampleEn);
+        assert.equal(cleanedEn.includes('not a deflection'), false);
+        assert.ok(cleanedEn.includes('*It’s the most honest answer'));
+        assert.equal(cleanedEn.includes('not seduction'), false);
+        assert.ok(cleanedEn.includes('*This is worship.*'));
+        assert.equal(cleanedEn.includes('not the armor'), false);
+        assert.ok(cleanedEn.includes('*It\'s the quiet confidence'));
+        assert.ok(cleanedEn.includes('"It\'s not a joke. It\'s a promise,"'), 'Dialogue must never be altered');
+
+        // 2. FR contrast stripped
+        const cleanedFr = stripNotXButYContrast('*Ce n’est pas un caprice. C’est une nécessité.*');
+        assert.equal(cleanedFr, '*C’est une nécessité.*');
+
+        // 3. renderArchive deduplicates near-identical summaries and pins origin (#1) + newest 11 when > 12 summaries exist
+        const manySummaries = [
+            { seq: 10, summary: 'Harbor fog hides the arriving freighter and its dockyard manifest.' },
+            { seq: 20, summary: 'Museum curator unlocks the basement vault holding forged canvases.' },
+            { seq: 30, summary: 'Bakery oven breaks down before dawn during a heavy blizzard.' },
+            { seq: 40, summary: 'Station guard inspects commuter tickets near the southbound platform.' },
+            { seq: 50, summary: 'Rooftop antenna snaps loose while electricians rewire the transmitter.' },
+            { seq: 60, summary: 'Library archivists recover waterlogged ledgers from the flooded cellar.' },
+            { seq: 70, summary: 'Courthouse clerks postpone the hearing pending ballistic forensics.' },
+            { seq: 80, summary: 'Stadium spotlights flicker out mid-match as sirens echo outside.' },
+            { seq: 90, summary: 'Theater director cancels rehearsal after discovering torn costumes.' },
+            { seq: 100, summary: 'Vineyard owners debate selling the eastern hillside parcel.' },
+            { seq: 110, summary: 'Workshop apprentice welds the cracked brass valve shut.' },
+            { seq: 120, summary: 'Market vendors pack awnings hurriedly ahead of the hailstorm.' },
+            { seq: 130, summary: 'Balcony planters shatter onto the courtyard cobblestones below.' },
+            { seq: 140, summary: 'Ferry captain delays boarding until coastguard flares subside.' },
+            { seq: 150, summary: 'Hospital triage overflows following the downtown substation outage.' },
+            { seq: 285, summary: 'Celia and Tom solidify their romantic alliance in the car before Agent Philips calls.' },
+            { seq: 287, summary: 'Celia and Tom solidify their romantic alliance in the car before Agent Philips calls.' },
+            { seq: 291, summary: 'Celia and Tom solidify their romantic alliance in the car just before Agent Philips calls.' },
+        ];
+        const archive = renderArchive(manySummaries, 'en');
+        assert.ok(archive.includes('[Turn #10] Harbor fog'), 'Origin summary must stay pinned');
+        assert.ok(archive.includes('[Turn #291]'), 'Latest phrasing of duplicate cluster must be kept');
+        assert.equal(archive.includes('[Turn #285]'), false, 'Earlier duplicate summary must be collapsed');
+        assert.equal(archive.includes('[Turn #287]'), false, 'Earlier duplicate summary must be collapsed');
+        assert.equal(archive.includes('[Turn #20] Museum curator'), false, 'Old middle summary should roll off');
+
+        // 4. buildRetrievalQuery keeps late concrete anchors ("lemon", "tart") on Celia #211
+        const msg211 =
+            '"I don\'t know, he\'s like you, one of the rare people who manages to make me want to eat dessert. I usually hate oriental pastries, but his aren\'t sweet and sticky like most of them... Balanced, like that lemon tart you do" *I smile to her*';
+        const q = buildRetrievalQuery(msg211, null);
+        assert.ok(q.includes('lemon'), `Expected "lemon" in retrieval query, got: ${q}`);
+        assert.ok(q.includes('tart'), `Expected "tart" in retrieval query, got: ${q}`);
     });
 });
