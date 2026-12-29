@@ -37,10 +37,12 @@ export const ROUTES = {
         `/chats/${encodeURIComponent(chatId)}/beats/${beatId}/invalidate`,
     beatDelete: (chatId: string, beatId: number) =>
         `/chats/${encodeURIComponent(chatId)}/beats/${beatId}`,
+    tidyMemory: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/memory/tidy`,
     goldenToggle: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/golden`,
     frontsUpdate: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/fronts`,
     slopBans: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/slop/bans`,
     directive: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/directive`,
+    nextBeats: (chatId: string) => `/chats/${encodeURIComponent(chatId)}/next-beats`,
 } as const;
 
 export const CULTURE_LABELS: Record<CulturePoolId, string> = {

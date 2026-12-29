@@ -300,6 +300,8 @@ export interface ShowrunnerOutput {
     }>;
     /** One web search query for a real-world fact the next reply depends on, else null. */
     research: string | null;
+    /** Optional numeric beat/fact IDs the Showrunner flagged as stale or low-value to soft-expire. */
+    expire_beat_ids?: number[];
 }
 
 export type RouteKind = 'nanogpt' | 'linux' | 'linux-failover';
@@ -539,6 +541,19 @@ export const SHOWRUNNER_JSON_SCHEMA = {
                     },
                 },
             },
+            expire_beat_ids: {
+                type: 'array',
+                items: { type: 'integer' },
+            },
         },
     },
 } as const;
+
+export type NextBeatStyle = 'stakes' | 'crossroads' | 'character' | 'twist';
+
+export interface NextBeatSuggestion {
+    title: string;
+    emoji: string;
+    beat: string;
+    directive: string;
+}

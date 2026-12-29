@@ -413,15 +413,19 @@ describe('Project Sigma real host + client page integration (dist/)', async () =
             assert.equal(row.error, undefined, `Extension manifest error: ${row.error}`);
             assert.equal(row.serverState, 'loaded', `Unexpected serverState: ${row.serverState} (${row.serverError || ''})`);
 
-            // Verify composer actions registered cleanly without pressed() crash (two mutually exclusive buttons)
+            // Verify composer actions registered cleanly without pressed() crash (two mutually exclusive local-mode toggles + maestro-next-beats)
             const composerActions = page.host
                 .getActions('composer')
-                .filter((a) => a.extId === 'rp-maestro' || a.owner === 'rp-maestro' || String(a.id).includes('local-mode'));
-            assert.equal(composerActions.length, 2, 'Expected both local-mode-off and local-mode-on composer actions');
-            const visibleComposer = composerActions.filter((a) =>
+                .filter((a) => a.extId === 'rp-maestro' || a.owner === 'rp-maestro' || String(a.id).includes('local-mode') || a.id === 'maestro-next-beats');
+            assert.equal(composerActions.length, 3, 'Expected local-mode-off, local-mode-on, and maestro-next-beats composer actions');
+            const localModeActions = composerActions.filter((a) => String(a.id).includes('local-mode'));
+            const visibleLocalMode = localModeActions.filter((a) =>
                 typeof a.when === 'function' ? a.when({ chatId: 'test-chat', character: null, anchor: null }) : true,
             );
-            assert.equal(visibleComposer.length, 1, 'Exactly one mutually exclusive composer toggle action should be visible');
+            assert.equal(visibleLocalMode.length, 1, 'Exactly one mutually exclusive composer toggle action should be visible');
+            const beatsAction = composerActions.find((a) => a.id === 'maestro-next-beats');
+            assert.ok(beatsAction, 'Expected maestro-next-beats composer action');
+            assert.equal(beatsAction.when({ chatId: 'test-chat', character: null, anchor: null }), true);
 
             // Verify message actions registered
             const msgActions = page.host

@@ -28,6 +28,8 @@ export interface ScribeDeps {
     hasSnapshotAt(db: Database, chatId: string, seq: number, digest: string): boolean;
     upsertSnapshot(db: Database, row: SnapshotRow): void;
     insertBeats(db: Database, rows: Array<Omit<BeatRow, 'id'>>): void;
+    replaceBeatsAtAnchor?(db: Database, chatId: string, seq: number, digest: string): void;
+    expireStaleSceneBeats?(db: Database, chatId: string, anchorSeq: number, anchorMsgId: number): number;
     listCast(db: Database, chatId: string): CastNpcRow[];
     ensureBench(db: Database, chatId: string, culture: CulturePoolId, lang?: ChatLang): CastNpcRow[];
     promoteBenchNpc(db: Database, chatId: string, name: string, msgId: number, digest: string): boolean;
@@ -1118,7 +1120,8 @@ function buildScribeMessages(
         '- `scene.present_actors`: exact list of characters physically present at the END of the latest reply.',
         '- `scene.physical_scars_added` / `physical_scars_resolved`: ONLY durable, lasting physical injuries, broken/torn gear, or permanent room damage (short 2–6 word tags like "Tom\'s injured leg", "Nova\'s torn cape"). NEVER log transient gestures, heartbeats/arrhythmia skips, glances, posture shifts, suit flickers, or writing motions.',
         '- `inventory_added` / `inventory_removed`: tangible objects explicitly gained, handed over, consumed, or lost.',
-        '- `beats`: at most 4 salient events/facts from the latest reply ONLY. EVERY beat MUST have a short verbatim `evidence_quote` copied word-for-word from the transcript.',
+        '- `beats`: at most 3 salient events/facts from the latest reply ONLY. EVERY beat MUST have a short verbatim `evidence_quote` copied word-for-word from the transcript.',
+        '- `beats[].kind`: use `"fact"` (lasting memory) ONLY for plot decisions, promises, reveals, secrets, emotional/relationship shifts, injuries, or key items gained/lost. Use `"beat"` (ephemeral scene-local detail, auto-expires after 2 scene changes) for temporary posture, outfits, drinks/meals, or short-term local actions. Skip trivial micro-actions (rinsing a cup, sipping coffee, loosening a tie, smiling, winking) unless they carry a concrete plot clue.',
         '- `beats[].visibility`: "public" (known broadly), "scene" (witnessed by present actors), "private" (only specific named witnesses), "secret" (known only to one actor or unobserved).',
         '- `used_bench_npc_names`: exact names from the provided reserve bench that appeared in the latest reply.',
         '- `speaking_actors`: names of characters who actually spoke dialogue in the latest reply.',
@@ -1497,8 +1500,10 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
 
             deps.upsertSnapshot(db, nextSnapshot);
             if (beatsToInsert.length > 0) {
+                deps.replaceBeatsAtAnchor?.(db, chatId, anchor.seq, digest);
                 deps.insertBeats(db, beatsToInsert);
             }
+            deps.expireStaleSceneBeats?.(db, chatId, anchor.seq, anchor.id);
             if (settings.enableCastingOracle) {
                 for (const usedName of parsed.used_bench_npc_names) {
                     deps.promoteBenchNpc(db, chatId, usedName, anchor.id, digest);

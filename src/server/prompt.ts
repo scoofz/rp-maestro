@@ -1033,6 +1033,8 @@ export interface ImpersonatePromptOptions {
     userDirection?: string;
     /** Hint whether recent player turns use first-person ("I"/"je"). */
     preferFirstPerson?: boolean;
+    /** Optional Casting Ready Bench names to prevent slop names (e.g. Eleanor Vance) in impersonate drafts. */
+    benchNames?: string[];
 }
 
 const IMPERSONATE_STRIP_BLOCK_RE = /<(?:gm_context|style_anchors)>[\s\S]*?<\/(?:gm_context|style_anchors)>/g;
@@ -1076,6 +1078,7 @@ export function buildImpersonateGuard(opts: ImpersonatePromptOptions): string {
         : (isFr ? 'le personnage' : 'the character');
     const primaryTarget = forbidden[0] || (isFr ? 'le personnage' : 'the character');
     const direction = opts.userDirection?.trim() || '';
+    const benchNames = (opts.benchNames ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 5);
 
     if (isFr) {
         const lines = [
@@ -1089,6 +1092,9 @@ export function buildImpersonateGuard(opts: ImpersonatePromptOptions): string {
                 ? `- Écris à la première personne (« je ») et garde la longueur habituellement concise des précédents messages de ${userLabel}.`
                 : `- Reprends la personne narrative et la longueur habituellement concise des précédents messages de ${userLabel}.`,
         ];
+        if (benchNames.length > 0) {
+            lines.push(`- Si ton message nomme un nouvel inconnu, collègue ou figurant, choisis un nom dans cette liste : ${benchNames.join(', ')}.`);
+        }
         if (direction) {
             lines.push(`- DIRECTIVE DU JOUEUR (OBLIGATOIRE, sans la reciter) : ${direction}`);
         }
@@ -1107,6 +1113,9 @@ export function buildImpersonateGuard(opts: ImpersonatePromptOptions): string {
             ? `- Write in first person ("I" / "my") and match the typical concise length of ${userLabel}'s previous messages.`
             : `- Match the narrative person (first/third person) and typical concise length of ${userLabel}'s previous messages.`,
     ];
+    if (benchNames.length > 0) {
+        lines.push(`- If your message names any new bystander, colleague, or unnamed extra, pick a name from: ${benchNames.join(', ')}.`);
+    }
     if (direction) {
         lines.push(`- USER DIRECTION (MANDATORY — follow this without quoting it back): ${direction}`);
     }
@@ -1436,11 +1445,16 @@ export function registerPromptPipeline(ctx: ServerContext, deps: PromptPipelineD
                 const chatLang = facts.chatId ? detectLangForChat(facts.db, facts.chatId) : 'en';
                 const snap = facts.chatId ? deps.stateAsOf(facts.db, facts.chatId) : null;
                 const otherActors = snap?.scene.present_actors ?? [];
+                const benchNames =
+                    settings.enableCastingOracle && facts.chatId
+                        ? deps.listCast(facts.db, facts.chatId).filter((c) => c.status === 'bench').map((c) => c.name)
+                        : [];
                 out = prepareImpersonatePrompt(out, {
                     userName: names?.userName ?? '',
                     charName: names?.charName ?? '',
                     chatLang,
                     otherActors,
+                    benchNames,
                 });
             } else if (
                 facts.trigger === 'normal' ||

@@ -1509,6 +1509,7 @@ describe('Impersonate POV guard (`prepareImpersonatePrompt`)', () => {
             charName: 'ANOTHER CUP OF TEA',
             chatLang: 'en',
             otherActors: ['Tom', 'Clara'],
+            benchNames: ['Martin Gallagher', 'Lauren Park'],
         });
 
         const joined = out.map((m) => m.content).join('\n---\n');
@@ -1519,12 +1520,13 @@ describe('Impersonate POV guard (`prepareImpersonatePrompt`)', () => {
         assert.ok(joined.includes('<story_archive>'), 'Archive chronicle should be preserved');
         assert.ok(joined.includes("It is Tom's turn."), 'Sigma impersonateInstruction should be preserved');
 
-        // Final message must be role:'user' OOC turn with real NPC name "Clara", first-person cue, and elevated user direction
+        // Final message must be role:'user' OOC turn with real NPC name "Clara", first-person cue, bench names, and elevated user direction
         const last = out[out.length - 1];
         assert.equal(last.role, 'user');
         assert.ok(last.content.includes('[OOC — Player Turn for Tom]'));
         assert.ok(last.content.includes('WRITE STRICTLY AS Tom (THE PLAYER), NEVER AS Clara, ANOTHER CUP OF TEA'));
         assert.ok(last.content.includes('Write in first person ("I" / "my")'));
+        assert.ok(last.content.includes('Martin Gallagher, Lauren Park'), 'Ready Bench names should be passed into impersonate guard');
         assert.ok(last.content.includes('USER DIRECTION (MANDATORY — follow this without quoting it back): Suggest watching a movie on the couch together'));
         // Direction should not remain duplicated in the system message
         const sysJoined = out.filter((m) => m.role === 'system').map((m) => m.content).join('\n');

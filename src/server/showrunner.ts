@@ -26,6 +26,7 @@ export interface ShowrunnerDeps {
     upsertSnapshot?(db: Database, row: SnapshotRow): void;
     listActiveBeats(db: Database, chatId: string, upToSeq?: number): BeatRow[];
     insertBeats(db: Database, rows: Array<Omit<BeatRow, 'id'>>): void;
+    invalidateBeat?(db: Database, chatId: string, beatId: number, msgId: number | null): boolean;
     listCast(db: Database, chatId: string): CastNpcRow[];
     updateCastPsychology(
         db: Database,
@@ -485,6 +486,18 @@ function validateShowrunnerCandidate(obj: Record<string, unknown>): ShowrunnerOu
     // a model may copy the shape's placeholder or spell null out
     const research = !researchText || /^(?:null|none|n\/a|<.*>)$/i.test(researchText) ? null : researchText;
 
+    const expire_beat_ids: number[] = [];
+    if (Array.isArray(obj.expire_beat_ids)) {
+        const seenIds = new Set<number>();
+        for (const rawId of obj.expire_beat_ids) {
+            const n = typeof rawId === 'number' ? rawId : Number(rawId);
+            if (!Number.isInteger(n) || n <= 0 || seenIds.has(n)) continue;
+            seenIds.add(n);
+            expire_beat_ids.push(n);
+            if (expire_beat_ids.length >= 12) break;
+        }
+    }
+
     return {
         scene_summary,
         clocks,
@@ -492,6 +505,7 @@ function validateShowrunnerCandidate(obj: Record<string, unknown>): ShowrunnerOu
         npc_updates,
         offscreen_events,
         research,
+        ...(expire_beat_ids.length > 0 ? { expire_beat_ids } : {}),
     };
 }
 
@@ -1173,7 +1187,7 @@ function buildShowrunnerMessages(
     const targetLanguage = chatLang === 'fr' ? 'French' : 'English';
     const shape =
         (research ? '{"research":"<query or null>",' : '{') +
-        '"scene_summary":null,"clocks":[{"id":"","title":"","progress":0,"max":4,"stakes":""}],"pressures":[{"id":"","title":"","precondition":"","effect":"","ttl_turns":8}],"npc_updates":[{"name":"","agenda":"","surface_mask":"","hidden_motive":"","epistemic_blindspot":""}],"offscreen_events":[{"summary":"","actors":[]}]' +
+        '"scene_summary":null,"clocks":[{"id":"","title":"","progress":0,"max":4,"stakes":""}],"pressures":[{"id":"","title":"","precondition":"","effect":"","ttl_turns":8}],"npc_updates":[{"name":"","agenda":"","surface_mask":"","hidden_motive":"","epistemic_blindspot":""}],"offscreen_events":[{"summary":"","actors":[]}],"expire_beat_ids":[]' +
         '}';
     const system = [
         'You are the narrative Showrunner of a roleplay engine. Respond ONLY with a valid JSON object matching the exact shape below (no markdown, no explanations, no <think>).',
@@ -1184,6 +1198,7 @@ function buildShowrunnerMessages(
         '- Maintain `npc_updates`: for active NPCs, update their `agenda` (what they want right now) and Subtext Triplet: `surface_mask` (what they show outwardly), `hidden_motive` (what they conceal), `epistemic_blindspot` (what they mistakenly believe or do not know).',
         '- Emit `offscreen_events` ONLY when a faction or absent NPC plausibly moved offstage.',
         '- Emit `scene_summary` (2–4 crisp sentences) ONLY if a scene just ended (`scene_boundary` is true) or major arc closed; otherwise `null`.',
+        '- `expire_beat_ids`: optional list of numeric IDs from `recent_beats` that are mundane, temporary, or superseded details with NO long-term story, emotional, or plot impact (e.g. rinsing a cup, loosening a tie, routine food/drinks, old superseded logistics). Never expire lasting plot reveals, promises, secrets, or emotional turning points.',
         '- Keep output compact: 1–2 short sentences per field, max 3 clocks, max 3 pressures, max 4 relevant NPCs, max 2 offscreen events.',
         '- Write agendas, masks, motives, blindspots, and stakes in plain, dry analytical prose — NEVER copy poetic metaphors, recurring tics, or bodily micro-sensations (e.g. heartbeats, flickers, repeated catchphrases) from the transcript into character state.',
         `- Write ALL text fields (scene_summary, stakes, preconditions, effects, agendas, masks, motives, blindspots) strictly in ${targetLanguage}.`,
@@ -1224,12 +1239,16 @@ function buildShowrunnerMessages(
                 epistemic_blindspot: c.epistemic_blindspot,
                 turns_since_spoke: c.turns_since_spoke,
             })),
-            recent_beats: beats.slice(-18).map((b) => ({
-                kind: b.kind,
-                summary: b.summary,
-                visibility: b.visibility,
-                witnesses: b.witnesses,
-            })),
+            recent_beats: beats
+                .filter((b) => b.kind !== 'scene_summary')
+                .slice(-20)
+                .map((b) => ({
+                    id: b.id,
+                    kind: b.kind,
+                    summary: b.summary,
+                    visibility: b.visibility,
+                    witnesses: b.witnesses,
+                })),
         },
         null,
         2,
@@ -1519,6 +1538,16 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
             }
             if (parsed.npc_updates.length > 0) {
                 deps.updateCastPsychology(db, chatId, parsed.npc_updates, anchor.id, digest);
+            }
+            if (deps.invalidateBeat && parsed.expire_beat_ids?.length) {
+                const allowedExpireIds = new Set(
+                    activeBeats.filter((b) => b.kind !== 'scene_summary').map((b) => b.id),
+                );
+                for (const beatId of parsed.expire_beat_ids) {
+                    if (allowedExpireIds.has(beatId)) {
+                        deps.invalidateBeat(db, chatId, beatId, anchor.id);
+                    }
+                }
             }
             if (deps.upsertSnapshot && snapshot && snapshot.seq === anchor.seq && snapshot.scene.turns_since_showrunner !== 0) {
                 deps.upsertSnapshot(db, {

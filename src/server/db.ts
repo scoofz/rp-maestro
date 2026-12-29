@@ -563,6 +563,80 @@ export function invalidateBeat(
     return res.changes > 0;
 }
 
+/**
+ * Removes non-`scene_summary` beats previously recorded at the exact `(chat_id, seq, digest)`
+ * anchor before Scribe re-inserts fresh beats on a re-run (prevents duplicate entries).
+ */
+export function pruneDuplicateBeatsAtAnchor(
+    db: Database,
+    chatId: string,
+    seq: number,
+    digest: string,
+): void {
+    db.prepare(
+        `DELETE FROM ${TABLES.beats} WHERE chat_id = ? AND seq = ? AND digest = ? AND kind != 'scene_summary'`,
+    ).run(chatId, seq, digest);
+}
+
+/**
+ * Soft-expires ephemeral `kind = 'beat'` scene-local details once `maxSceneChanges` distinct
+ * scene boundaries / location changes (or `maxFallbackSeqGap` turns) have passed.
+ * NEVER touches lasting `kind = 'fact'` or `kind = 'scene_summary'` rows.
+ */
+export function expireStaleSceneBeats(
+    db: Database,
+    chatId: string,
+    anchorSeq: number,
+    anchorMsgId: number,
+    maxSceneChanges = 2,
+    maxFallbackSeqGap = 26,
+): number {
+    const rows = db
+        .prepare(
+            `SELECT seq, scene_json, scene_boundary FROM ${TABLES.snapshots}
+             WHERE chat_id = ? AND seq <= ?
+             ORDER BY seq DESC`,
+        )
+        .all(chatId, anchorSeq) as Array<{ seq: number; scene_json: string; scene_boundary: number }>;
+
+    let changesSeen = 0;
+    let prevLoc: string | null = null;
+    let cutoffSeq: number | null = null;
+
+    for (const r of rows) {
+        let loc = '';
+        try {
+            const parsed = JSON.parse(r.scene_json) as { location?: unknown };
+            loc = String(parsed?.location ?? '').trim().toLowerCase();
+        } catch {
+            loc = '';
+        }
+
+        const locationChanged = prevLoc !== null && loc !== '' && prevLoc !== '' && loc !== prevLoc;
+        const boundaryFlag = Number(r.scene_boundary) === 1 && r.seq < anchorSeq;
+        if (locationChanged || boundaryFlag) {
+            changesSeen++;
+            if (changesSeen >= maxSceneChanges) {
+                cutoffSeq = r.seq;
+                break;
+            }
+        }
+        if (loc) prevLoc = loc;
+    }
+
+    const effectiveCutoff = cutoffSeq !== null ? cutoffSeq : anchorSeq - maxFallbackSeqGap;
+    if (effectiveCutoff < 0) return 0;
+
+    const res = db
+        .prepare(
+            `UPDATE ${TABLES.beats}
+             SET invalidated_at_msg_id = ?
+             WHERE chat_id = ? AND kind = 'beat' AND invalidated_at_msg_id IS NULL AND seq <= ?`,
+        )
+        .run(anchorMsgId, chatId, effectiveCutoff);
+    return res.changes;
+}
+
 export function deleteBeat(db: Database, chatId: string, beatId: number): boolean {
     const res = db
         .prepare(`DELETE FROM ${TABLES.beats} WHERE chat_id = ? AND id = ?`)

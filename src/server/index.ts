@@ -6,6 +6,7 @@ import { ensureBench, promoteBenchNpc } from './casting-oracle.ts';
 import {
     autoEnrollSceneActors,
     copyBranchState,
+    expireStaleSceneBeats,
     frontsAsOf,
     getActiveTimeline,
     getChatSlot,
@@ -13,10 +14,12 @@ import {
     getSettings,
     hasSnapshotAt,
     insertBeats,
+    invalidateBeat,
     listActiveBeats,
     listLiveCast,
     listGoldenTurns,
     listSceneSummaries,
+    pruneDuplicateBeatsAtAnchor,
     searchBeats,
     setChatSlot,
     stateAsOf,
@@ -33,6 +36,8 @@ import { registerMaestroRoutes } from './routes.ts';
 import { createScribeEngine } from './scribe.ts';
 import { createShowrunnerEngine } from './showrunner.ts';
 import { createCatchupEngine } from './catchup.ts';
+import { createMemoryTidyEngine } from './memory-tidy.ts';
+import { createNextBeatsEngine } from './next-beats.ts';
 import { selectScrubbableBans } from './history-scrub.ts';
 import { analyzeSlopAndCadence } from './slop-auditor.ts';
 import { listLearnedPhrases, recordGenerated, relearnChat } from './swipe-learning.ts';
@@ -80,6 +85,7 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         upsertSnapshot,
         listActiveBeats: (db, chatId, upToSeq) => listActiveBeats(ctx, db, chatId, upToSeq),
         insertBeats,
+        invalidateBeat,
         listCast: (db, chatId) => listLiveCast(ctx, db, chatId),
         updateCastPsychology,
         getStoryBible: (db, chatId) => cardDigest.get(db, chatId)?.data ?? null,
@@ -93,6 +99,8 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         hasSnapshotAt,
         upsertSnapshot,
         insertBeats,
+        replaceBeatsAtAnchor: pruneDuplicateBeatsAtAnchor,
+        expireStaleSceneBeats,
         listCast: (db, chatId) => listLiveCast(ctx, db, chatId),
         ensureBench: (db, chatId, culture, lang) => {
             const effectiveLang = lang ?? detectLang(db, chatId);
@@ -150,6 +158,25 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
             ),
         runScribeForAnchor: (db, chatId, opts) => scribeEngine.runScribeForAnchor(db, chatId, opts),
         runShowrunner: (db, chatId, opts) => showrunnerEngine.runShowrunner(db, chatId, opts),
+    });
+
+    // 3b-2. Batch Memory Tidy Engine (deterministic stale beat expiry + batched Showrunner curation)
+    const memoryTidyEngine = createMemoryTidyEngine(ctx, {
+        getSettings: readSettings,
+        stateAsOf: (db, chatId, upToSeq) => stateAsOf(ctx, db, chatId, upToSeq),
+        listActiveBeats: (db, chatId, upToSeq) => listActiveBeats(ctx, db, chatId, upToSeq),
+        expireStaleSceneBeats,
+        invalidateBeat,
+    });
+
+    // 3c. Memory-grounded Maestro Next Beats generator
+    const nextBeatsEngine = createNextBeatsEngine(ctx, {
+        getSettings: readSettings,
+        stateAsOf: (db, chatId, upToSeq) => stateAsOf(ctx, db, chatId, upToSeq),
+        frontsAsOf: (db, chatId, upToSeq) => frontsAsOf(ctx, db, chatId, upToSeq),
+        listSceneSummaries: (db, chatId, upToSeq) => listSceneSummaries(ctx, db, chatId, upToSeq),
+        listCast: (db, chatId) => listLiveCast(ctx, db, chatId),
+        getStoryBible: (db, chatId) => cardDigest.get(db, chatId)?.data ?? null,
     });
 
     registerTokenTally(ctx, (chatId) => adapterHandle.getLastRoute(chatId));
@@ -277,6 +304,8 @@ export function register(router: ExtensionRouter, ctx: ServerContext): void {
         enqueueScribe: (db, chatId, opts) => scribeEngine.enqueueScribe(db, chatId, opts),
         enqueueShowrunner: (db, chatId, opts) => showrunnerEngine.enqueueShowrunner(db, chatId, opts),
         enqueueCatchup: (db, chatId) => catchupEngine.enqueueCatchup(db, chatId),
+        enqueueTidy: (db, chatId) => memoryTidyEngine.enqueueTidy(db, chatId),
+        generateNextBeats: (db, chatId, style) => nextBeatsEngine.generateNextBeats(db, chatId, style),
         cardDigestText: (db, chatId) => {
             const d = cardDigest.get(db, chatId);
             return d ? { text: cardDigest.text(db, chatId), at: d.at } : null;

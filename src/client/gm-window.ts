@@ -610,6 +610,9 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
 
                 <div class="rpm-subhead">
                     <h4>${esc(tr('memory.beatsTitle', { count: beats.length }))}</h4>
+                    <button type="button" class="cl-cwin-btn-text rpm-mini-btn" data-rpm-action="tidy-memory" ${s.working || busyAction ? 'disabled' : ''} title="${esc(tr('memory.tidyTitle'))}">
+                        <i class="fa-solid fa-broom" aria-hidden="true"></i> ${esc(tr('memory.tidyBtn'))}
+                    </button>
                 </div>
                 ${
                     beats.length
@@ -905,6 +908,14 @@ export function registerGmWindow(ctx: ExtensionContext, runtime: ClientRuntime):
                             await ctx.server.call(ROUTES.catchupRun(chatId), 'POST', {});
                         },
                         { toast: tr('toast.catchupQueued') },
+                    );
+                } else if (action === 'tidy-memory') {
+                    void runMutation(
+                        'mut.tidyMemory',
+                        async () => {
+                            await ctx.server.call(ROUTES.tidyMemory(chatId), 'POST', {});
+                        },
+                        { toast: tr('toast.tidyQueued') },
                     );
                 } else if (action === 'card-digest') {
                     void runMutation(

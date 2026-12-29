@@ -7,6 +7,8 @@ import type {
     EntityState,
     FrontsState,
     MaestroChatStatePayload,
+    NextBeatStyle,
+    NextBeatSuggestion,
     RouteInfo,
     SceneState,
 } from '../shared/types.ts';
@@ -44,6 +46,12 @@ export interface RouteDeps {
     enqueueScribe(db: Database, chatId: string, opts?: { force?: boolean; targetSeq?: number }): void;
     enqueueShowrunner(db: Database, chatId: string, opts?: { force?: boolean }): void;
     enqueueCatchup(db: Database, chatId: string): void;
+    enqueueTidy(db: Database, chatId: string): void;
+    generateNextBeats(
+        db: Database,
+        chatId: string,
+        style: NextBeatStyle,
+    ): Promise<{ style: NextBeatStyle; lang: string; beats: NextBeatSuggestion[] }>;
     cardDigestText(db: Database, chatId: string): { text: string; at: number } | null;
     runCardDigest(db: Database, chatId: string): void;
 }
@@ -62,9 +70,10 @@ function isChatWorking(ctx: ServerContext, db: Database, chatId: string): boolea
     const scribeKey = `maestro-scribe:${chatId}`;
     const showrunnerKey = `maestro-showrunner:${chatId}`;
     const catchupKey = `maestro-catchup:${chatId}`;
+    const tidyKey = `maestro-tidy:${chatId}`;
     return jobs.some(
         (j) =>
-            (j.key === scribeKey || j.key === showrunnerKey || j.key === catchupKey) &&
+            (j.key === scribeKey || j.key === showrunnerKey || j.key === catchupKey || j.key === tidyKey) &&
             (j.status === 'queued' || j.status === 'running'),
     );
 }
@@ -237,6 +246,29 @@ export function registerMaestroRoutes(
         const chatId = req.params.chatId;
         deps.enqueueCatchup(req.db, chatId);
         res.json({ ok: true, queued: true });
+    });
+
+    // POST /chats/:chatId/memory/tidy — batch Showrunner curation of stale/mundane beats across the whole chat
+    router.post('/chats/:chatId/memory/tidy', ctx.requireChat, (req, res) => {
+        deps.enqueueTidy(req.db, req.params.chatId);
+        res.json({ ok: true, queued: true });
+    });
+
+    // POST /chats/:chatId/next-beats — memory-grounded next-beat suggestions (Archive + Fronts + Cast)
+    router.post('/chats/:chatId/next-beats', ctx.requireChat, async (req, res) => {
+        const chatId = req.params.chatId;
+        const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : 'stakes';
+        const validStyles: readonly NextBeatStyle[] = ['stakes', 'crossroads', 'character', 'twist'];
+        const style: NextBeatStyle = (validStyles as readonly string[]).includes(rawStyle)
+            ? (rawStyle as NextBeatStyle)
+            : 'stakes';
+        try {
+            const result = await deps.generateNextBeats(req.db, chatId, style);
+            res.json({ ok: true, ...result });
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            res.status(502).json({ error: msg });
+        }
     });
 
     // POST /chats/:chatId/card-digest — re-sort the character card and persona
