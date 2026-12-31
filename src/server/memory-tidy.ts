@@ -2,7 +2,13 @@ import type { Database, Message, PromptMessage, ServerContext } from 'sigma-exte
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
 import type { BeatRow, MaestroSettings, SnapshotRow } from '../shared/types.ts';
-import { callLocalWithMacFallback, localModel, MAC_EXTRA_BODY } from './local-route.ts';
+import {
+    callLocalWithMacFallback,
+    callSigmaBackgroundChat,
+    canUseLocalBackground,
+    localModel,
+    MAC_EXTRA_BODY,
+} from './local-route.ts';
 import { callDirectLinuxShowrunner, repairTruncatedJson } from './showrunner.ts';
 
 export const TIDY_BATCH_SIZE = 50;
@@ -112,7 +118,7 @@ export function createMemoryTidyEngine(ctx: ServerContext, deps: MemoryTidyDeps)
         signal?: AbortSignal,
         onProgress?: (note: string) => void,
     ): Promise<string> {
-        if (settings.linuxUrl.trim() || settings.macFallbackUrl.trim()) {
+        const callLocal = async (): Promise<string> => {
             const routed = await callLocalWithMacFallback(
                 settings.linuxUrl,
                 settings.macFallbackUrl,
@@ -127,16 +133,36 @@ export function createMemoryTidyEngine(ctx: ServerContext, deps: MemoryTidyDeps)
                 onProgress,
             );
             return routed.content;
+        };
+        if (settings.showrunnerProfile) {
+            try {
+                const answer = await callSigmaBackgroundChat(
+                    ctx,
+                    db,
+                    {
+                        messages: msgs,
+                        profileSetting: 'showrunnerProfile',
+                        chatId,
+                        params: { json: true, temperature: 0.2, maxTokens: 600 },
+                    },
+                    signal,
+                );
+                return answer.content;
+            } catch (err) {
+                if (!signal?.aborted && canUseLocalBackground(settings)) return callLocal();
+                throw err;
+            }
         }
-        const answer = await ctx.llm.chat(
+        if (canUseLocalBackground(settings)) return callLocal();
+        const answer = await callSigmaBackgroundChat(
+            ctx,
             db,
             {
                 messages: msgs,
-                profileSetting: settings.showrunnerProfile ? 'showrunnerProfile' : undefined,
                 chatId,
                 params: { json: true, temperature: 0.2, maxTokens: 600 },
             },
-            signal ? { signal } : undefined,
+            signal,
         );
         return answer.content;
     }

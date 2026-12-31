@@ -1,3 +1,5 @@
+import type { Database, PromptMessage, ServerContext } from 'sigma-extensions';
+
 /**
  * Routes Scribe/Showrunner local calls between the Linux llama-server and an optional Mac fallback.
  * The Linux box is shared (games on the same GPU crush prompt eval), so when it is unreachable or
@@ -89,6 +91,93 @@ export async function callLocalWithMacFallback(
 /** Model for a target: the Mac may run a different (smaller) model, e.g. on Ollama. */
 export function localModel(s: { linuxModel: string; macFallbackModel: string }, viaMac: boolean): string {
     return viaMac ? s.macFallbackModel.trim() || s.linuxModel : s.linuxModel;
+}
+
+/**
+ * Whether local background servers (Linux primary or Mac fallback) are allowed.
+ * When `scribeUseDirectLinux` is false (100% cloud mode), always returns false
+ * even if `linuxUrl` still holds its default value.
+ */
+export function canUseLocalBackground(settings: {
+    scribeUseDirectLinux: boolean;
+    linuxUrl: string;
+    macFallbackUrl: string;
+}): boolean {
+    return Boolean(settings.scribeUseDirectLinux && (settings.linuxUrl.trim() || settings.macFallbackUrl.trim()));
+}
+
+/** True for HTTP 400/422 or provider parameter-rejection errors (temperature, response_format, json_object). */
+export function isSigmaParamError(err: unknown): boolean {
+    if (err && typeof err === 'object') {
+        const rec = err as { status?: unknown; statusCode?: unknown };
+        if (rec.status === 400 || rec.status === 422 || rec.statusCode === 400 || rec.statusCode === 422) {
+            return true;
+        }
+    }
+    if (err instanceof Error) {
+        return /\b(?:HTTP\s*(?:400|422)|(?:400|422)\s+Bad\s+Request|status\s*(?:=|:)?\s*(?:400|422)|invalid\s+temperature|only\s+1\s+is\s+allowed|temperature\b[^.\n]*(?:not\s+supported|unsupported|invalid|must\s+be)|response_format|json_object|json_schema|unsupported\s+param|invalid_request_error)\b/i.test(
+            err.message,
+        );
+    }
+    return false;
+}
+
+export interface SigmaBackgroundChatRequest {
+    messages: PromptMessage[];
+    profileSetting?: string;
+    chatId?: string;
+    params?: { json?: boolean; temperature?: number; maxTokens?: number };
+}
+
+/**
+ * Calls `ctx.llm.chat` for background jobs with automatic retry when a cloud
+ * reasoning/thinking model (e.g. Moonshot Kimi K2.5/K3, OpenAI o1/o3/GPT-5)
+ * rejects `temperature` or `json` (`response_format`) with HTTP 400/422.
+ * Auth (401/403), rate limit (429), 5xx, network, and abort errors rethrow immediately.
+ */
+export async function callSigmaBackgroundChat(
+    ctx: ServerContext,
+    db: Database,
+    req: SigmaBackgroundChatRequest,
+    signal?: AbortSignal,
+): Promise<{ content: string; profileId?: string }> {
+    const callOpts = signal ? { signal } : undefined;
+    const call = (params: SigmaBackgroundChatRequest['params']) => {
+        const nextReq = params ? { ...req, params } : { ...req, params: undefined };
+        return ctx.llm.chat(db, nextReq, callOpts);
+    };
+
+    try {
+        return await call(req.params);
+    } catch (err) {
+        if (signal?.aborted || !isSigmaParamError(err)) throw err;
+
+        const hasTemp = req.params?.temperature !== undefined;
+        const hasJson = Boolean(req.params?.json);
+        const maxTokens = req.params?.maxTokens;
+
+        // Retry 1: drop `temperature` while keeping `json` and `maxTokens`
+        if (hasTemp) {
+            const paramsWithoutTemp: { json?: boolean; maxTokens?: number } = {};
+            if (hasJson) paramsWithoutTemp.json = true;
+            if (maxTokens !== undefined) paramsWithoutTemp.maxTokens = maxTokens;
+            try {
+                return await call(Object.keys(paramsWithoutTemp).length ? paramsWithoutTemp : undefined);
+            } catch (retryErr) {
+                if (signal?.aborted || !isSigmaParamError(retryErr)) throw retryErr;
+                if (!hasJson) throw retryErr;
+            }
+        }
+
+        // Retry 2: also drop `json` (`response_format`), keeping only `maxTokens` if set
+        if (hasJson) {
+            const paramsMinimal: { maxTokens?: number } = {};
+            if (maxTokens !== undefined) paramsMinimal.maxTokens = maxTokens;
+            return await call(Object.keys(paramsMinimal).length ? paramsMinimal : undefined);
+        }
+
+        throw err;
+    }
 }
 
 /** Ollama ignores chat_template_kwargs; only a top-level reasoning_effort turns thinking off. */

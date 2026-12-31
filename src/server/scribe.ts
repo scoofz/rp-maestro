@@ -19,7 +19,15 @@ import {
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
 import { STOPWORDS } from '../shared/slop-lists.ts';
-import { callLocalWithMacFallback, LinuxBenchedError, localAuthHeaders, localModel, MAC_EXTRA_BODY } from './local-route.ts';
+import {
+    callLocalWithMacFallback,
+    callSigmaBackgroundChat,
+    canUseLocalBackground,
+    LinuxBenchedError,
+    localAuthHeaders,
+    localModel,
+    MAC_EXTRA_BODY,
+} from './local-route.ts';
 
 export interface ScribeDeps {
     getSettings(db: Database): MaestroSettings;
@@ -1271,7 +1279,7 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
             msgs: PromptMessage[],
             callOpts?: { forceJsonObject?: boolean },
         ): Promise<boolean> => {
-            if (!settings.linuxUrl.trim()) return false;
+            if (!canUseLocalBackground(settings)) return false;
             const routed = await callLocalWithMacFallback(
                 settings.linuxUrl,
                 settings.macFallbackUrl,
@@ -1306,7 +1314,7 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
                       chatId,
                       params: { json: true, temperature: 0.15, maxTokens: SCRIBE_SIGMA_MAX_TOKENS },
                   };
-            const answer = await ctx.llm.chat(db, req, signal ? { signal } : undefined);
+            const answer = await callSigmaBackgroundChat(ctx, db, req, signal);
             rawOutput = answer.content;
             scribeModel = answer.profileId || 'sigma-profile';
             usedDirectLinux = false;
@@ -1315,7 +1323,7 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
 
         let firstErr: unknown = null;
         const runPrimary = async (msgs: PromptMessage[], forceJsonObject = false): Promise<void> => {
-            if (settings.scribeUseDirectLinux) {
+            if (canUseLocalBackground(settings)) {
                 try {
                     const ran = await tryDirectLinux(msgs, { forceJsonObject });
                     if (!ran) await trySigmaProfile(msgs);
@@ -1327,21 +1335,11 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
                         throw err;
                     }
                 }
-            } else if (settings.scribeProfile) {
-                try {
-                    await trySigmaProfile(msgs);
-                } catch (err) {
-                    if (signal?.aborted) return;
-                    if (settings.linuxUrl.trim()) {
-                        await tryDirectLinux(msgs, { forceJsonObject });
-                    } else {
-                        throw err;
-                    }
-                }
-            } else {
-                const ran = await tryDirectLinux(msgs, { forceJsonObject });
-                if (!ran) await trySigmaProfile(msgs);
+                return;
             }
+            // Cloud-only mode (Direct Linux Scribe disabled or no local URLs):
+            // NEVER fall back to linuxUrl; surface the real cloud error if Sigma profile fails.
+            await trySigmaProfile(msgs);
         };
 
         try {
@@ -1372,7 +1370,7 @@ export function createScribeEngine(ctx: ServerContext, deps: ScribeDeps): Scribe
                 { role: 'user', content: RECOVERY_NUDGE },
             ];
             try {
-                if (usedDirectLinux || (settings.scribeUseDirectLinux && settings.linuxUrl.trim())) {
+                if (usedDirectLinux && canUseLocalBackground(settings)) {
                     await tryDirectLinux(retryMessages, { forceJsonObject: true });
                 } else {
                     await runPrimary(retryMessages, true);

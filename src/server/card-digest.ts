@@ -2,7 +2,13 @@ import type { Database, PromptMessage, ServerContext } from 'sigma-extensions';
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import type { CardDigest, CardDigestData } from '../shared/types.ts';
 import { getChatSlot, getSettings, setChatSlot } from './db.ts';
-import { callLocalWithMacFallback, localModel, MAC_EXTRA_BODY } from './local-route.ts';
+import {
+    callLocalWithMacFallback,
+    callSigmaBackgroundChat,
+    canUseLocalBackground,
+    localModel,
+    MAC_EXTRA_BODY,
+} from './local-route.ts';
 import { callDirectLinuxShowrunner, repairTruncatedJson } from './showrunner.ts';
 
 /**
@@ -212,7 +218,8 @@ export function createCardDigestEngine(ctx: ServerContext): CardDigestEngine {
         const settings = getSettings(ctx, db);
         if (settings.showrunnerProfile) {
             try {
-                const answer = await ctx.llm.chat(
+                const answer = await callSigmaBackgroundChat(
+                    ctx,
                     db,
                     {
                         messages: msgs,
@@ -220,12 +227,15 @@ export function createCardDigestEngine(ctx: ServerContext): CardDigestEngine {
                         chatId,
                         params: { json: true, temperature: 0.3, maxTokens: 2048 },
                     },
-                    { signal },
+                    signal,
                 );
                 return answer.content;
             } catch (err) {
-                if (signal.aborted || (!settings.linuxUrl.trim() && !settings.macFallbackUrl.trim())) throw err;
+                if (signal.aborted || !canUseLocalBackground(settings)) throw err;
             }
+        }
+        if (!canUseLocalBackground(settings)) {
+            throw new Error('RP Maestro card digest: no local server or Showrunner profile available');
         }
         const routed = await callLocalWithMacFallback(
             settings.linuxUrl,
@@ -249,7 +259,7 @@ export function createCardDigestEngine(ctx: ServerContext): CardDigestEngine {
         const settings = getSettings(ctx, db);
         if (!force && !settings.enableShowrunner) return;
         // ponytail: no cloud fallback; one card-sized call per chat is the local model's job.
-        if (!settings.showrunnerProfile && !settings.linuxUrl.trim() && !settings.macFallbackUrl.trim()) return;
+        if (!settings.showrunnerProfile && !canUseLocalBackground(settings)) return;
         const src = source(db, chatId);
         if (!src) return;
         if (!force && getChatSlot(ctx, db, chatId).cardDigest?.hash === src.hash) return;

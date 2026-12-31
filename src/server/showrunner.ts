@@ -16,7 +16,15 @@ import {
 } from '../shared/types.ts';
 import { STATE_UPDATE_FIELD } from '../shared/constants.ts';
 import { detectChatLanguage, type ChatLang } from '../shared/lang.ts';
-import { callLocalWithMacFallback, LinuxBenchedError, localAuthHeaders, localModel, MAC_EXTRA_BODY } from './local-route.ts';
+import {
+    callLocalWithMacFallback,
+    callSigmaBackgroundChat,
+    canUseLocalBackground,
+    LinuxBenchedError,
+    localAuthHeaders,
+    localModel,
+    MAC_EXTRA_BODY,
+} from './local-route.ts';
 
 export interface ShowrunnerDeps {
     getSettings(db: Database): MaestroSettings;
@@ -1396,7 +1404,8 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
         const callOnce = async (msgs: PromptMessage[], forceJsonObject = false): Promise<string> => {
             if (settings.showrunnerProfile) {
                 try {
-                    const answer = await ctx.llm.chat(
+                    const answer = await callSigmaBackgroundChat(
+                        ctx,
                         db,
                         {
                             messages: msgs,
@@ -1404,31 +1413,32 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
                             chatId,
                             params: { json: true, temperature: 0.4, maxTokens: SHOWRUNNER_SIGMA_MAX_TOKENS },
                         },
-                        signal ? { signal } : undefined,
+                        signal,
                     );
                     usedDirectLinux = false;
                     return answer.content;
                 } catch (err) {
                     if (signal?.aborted) return '';
-                    if (settings.linuxUrl.trim()) {
+                    if (canUseLocalBackground(settings)) {
                         usedDirectLinux = true;
                         return callLocal(msgs, forceJsonObject);
                     }
                     throw err;
                 }
             }
-            if (settings.linuxUrl.trim()) {
+            if (canUseLocalBackground(settings)) {
                 usedDirectLinux = true;
                 return callLocal(msgs, forceJsonObject);
             }
-            const answer = await ctx.llm.chat(
+            const answer = await callSigmaBackgroundChat(
+                ctx,
                 db,
                 {
                     messages: msgs,
                     chatId,
                     params: { json: true, temperature: 0.4, maxTokens: SHOWRUNNER_SIGMA_MAX_TOKENS },
                 },
-                signal ? { signal } : undefined,
+                signal,
             );
             usedDirectLinux = false;
             return answer.content;
@@ -1462,7 +1472,7 @@ export function createShowrunnerEngine(ctx: ServerContext, deps: ShowrunnerDeps)
                 { role: 'user', content: RECOVERY_NUDGE },
             ];
             try {
-                if (usedDirectLinux && settings.linuxUrl.trim()) {
+                if (usedDirectLinux && canUseLocalBackground(settings)) {
                     rawOutput = await callLocal(retryMessages, true);
                 } else {
                     rawOutput = await callOnce(retryMessages, true);
